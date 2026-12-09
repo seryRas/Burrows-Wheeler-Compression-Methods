@@ -1,4 +1,4 @@
-#include "BWT.h"
+#include "../BWT.h"
 
 typedef enum {
     pass,

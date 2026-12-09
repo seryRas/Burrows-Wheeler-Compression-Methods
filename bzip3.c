@@ -8,39 +8,56 @@ static inline double getElapsedTime(struct timespec* start,
            (double)(end->tv_nsec - start->tv_nsec) / 1e9;
 }
 
-static inline errors freeCompressBuffers(errors status, unsigned char* rle) {
+static inline errors freeCompressBuffers(errors status, unsigned char* rle,
+                                         unsigned char* lzp,
+                                         unsigned char* bwt) {
     free(rle);
+    free(lzp);
+    free(bwt);
     return status;
 }
 
-static inline errors freeDecompressBuffers(errors status) { return status; }
+static inline errors freeDecompressBuffers(errors status, unsigned char* bwt,
+                                           unsigned char* lzp) {
+    free(bwt);
+    free(lzp);
+    return status;
+}
 
 errors bzip3CompressBlockTimed(unsigned char* inputData, unsigned int dataSize,
                                unsigned char** outputData,
                                unsigned int* outputSize,
+                               const bzip3Config* config,
                                bzip3StepTiming* timing) {
+    *outputData = NULL;
+    *outputSize = 0;
+
+    unsigned char lzpSeqSize =
+        config ? config->lzpSeqSize : BZIP3_DEFAULT_LZP_SEQ;
+    unsigned char lzpSkipBytes =
+        config ? config->lzpSkipBytes : BZIP3_DEFAULT_LZP_SKIP;
+
+    if (lzpSeqSize == 0 || lzpSeqSize > 8 || lzpSkipBytes < MIN_SKIP_BYTES) {
+        return configError;
+    }
+
     if (dataSize == 0) {
-        *outputData = NULL;
-        *outputSize = 0;
         return success;
     }
 
     struct timespec stepStart, stepEnd;
 
-    bzip3Header header;
-    header.bwtIndex = 0;
+    bzip3Header header = {0};
     header.origSize = dataSize;
     header.rleSize = dataSize;
     header.lzpSize = dataSize;
-    header.compressedSize = 0;
-    header.model = 0;
 
     errors status;
     unsigned char* rleOut = NULL;
     unsigned char* lzpOut = NULL;
     unsigned char* bwtOut = NULL;
-    unsigned char* cmOut = NULL;
     unsigned int rleSize = 0;
+    unsigned int lzpSize = 0;
 
     // 1. RLE (used only if block is shrinked)
     if (timing) clock_gettime(CLOCK_MONOTONIC, &stepStart);
@@ -49,7 +66,8 @@ errors bzip3CompressBlockTimed(unsigned char* inputData, unsigned int dataSize,
         clock_gettime(CLOCK_MONOTONIC, &stepEnd);
         timing->rleTime += getElapsedTime(&stepStart, &stepEnd);
     }
-    if (status != success) return freeCompressBuffers(status, rleOut);
+    if (status != success)
+        return freeCompressBuffers(status, rleOut, lzpOut, bwtOut);
 
     unsigned char* stageData = inputData;
     unsigned int stageSize = dataSize;
@@ -62,18 +80,84 @@ errors bzip3CompressBlockTimed(unsigned char* inputData, unsigned int dataSize,
         free(rleOut);
         rleOut = NULL;
     }
+    header.lzpSize = stageSize;
 
-    // TODO: 2. LZP
-    // TODO: 3. BWT
+    // 2. LZP (used only if block is shrinked)
+    if (stageSize <= UINT_MAX / 2 &&
+        stageSize >= (unsigned int)lzpSeqSize + (unsigned int)lzpSkipBytes) {
+        lzpOut = malloc((size_t)stageSize * 2);
+        if (!lzpOut)
+            return freeCompressBuffers(mallocErr, rleOut, lzpOut, bwtOut);
+
+        if (timing) clock_gettime(CLOCK_MONOTONIC, &stepStart);
+        status = LZPencode(stageData, lzpOut, stageSize, &lzpSize, lzpSeqSize,
+                           lzpSkipBytes);
+        if (timing) {
+            clock_gettime(CLOCK_MONOTONIC, &stepEnd);
+            timing->lzpTime += getElapsedTime(&stepStart, &stepEnd);
+        }
+        if (status != success)
+            return freeCompressBuffers(status, rleOut, lzpOut, bwtOut);
+
+        if (lzpSize < stageSize) {
+            header.model |= BZIP3_MODEL_LZP;
+            header.lzpSize = lzpSize;
+            header.lzpSeqSize = lzpSeqSize;
+            free(rleOut);
+            rleOut = NULL;
+            unsigned char* shrunk = realloc(lzpOut, lzpSize);
+            if (shrunk) lzpOut = shrunk;
+            stageData = lzpOut;
+            stageSize = lzpSize;
+        } else {
+            free(lzpOut);
+            lzpOut = NULL;
+        }
+    }
+
+    // 3. BWT
+    if (timing) clock_gettime(CLOCK_MONOTONIC, &stepStart);
+    bwtOut = malloc(stageSize);
+    if (!bwtOut) return freeCompressBuffers(mallocErr, rleOut, lzpOut, bwtOut);
+
+    status = bwtTransform(stageData, stageSize, bwtOut, &header.bwtIndex);
+    if (timing) {
+        clock_gettime(CLOCK_MONOTONIC, &stepEnd);
+        timing->bwtTime += getElapsedTime(&stepStart, &stepEnd);
+    }
+    free(rleOut);
+    rleOut = NULL;
+    free(lzpOut);
+    lzpOut = NULL;
+    if (status != success)
+        return freeCompressBuffers(status, rleOut, lzpOut, bwtOut);
+
+    header.model |= BZIP3_MODEL_BWT;
+    stageData = bwtOut;
+
     // TODO: 4. Context Mixing / Arithmetic Coding
-    return freeCompressBuffers(success, rleOut);
+    header.compressedSize = stageSize;
+
+    // Assemble block: [bzip3Header] + [Payload]
+    if (stageSize > UINT_MAX - (unsigned int)sizeof(bzip3Header))
+        return freeCompressBuffers(sizeTooBig, rleOut, lzpOut, bwtOut);
+
+    *outputSize = (unsigned int)sizeof(bzip3Header) + stageSize;
+    *outputData = malloc(*outputSize);
+    if (!(*outputData))
+        return freeCompressBuffers(mallocErr, rleOut, lzpOut, bwtOut);
+
+    memcpy(*outputData, &header, sizeof(bzip3Header));
+    memcpy(*outputData + sizeof(bzip3Header), stageData, stageSize);
+
+    return freeCompressBuffers(success, rleOut, lzpOut, bwtOut);
 }
 
 errors bzip3CompressBlock(unsigned char* inputData, unsigned int dataSize,
                           unsigned char** outputData,
                           unsigned int* outputSize) {
     return bzip3CompressBlockTimed(inputData, dataSize, outputData, outputSize,
-                                   NULL);
+                                   NULL, NULL);
 }
 
 errors bzip3DecompressBlockTimed(unsigned char* inputData,
@@ -96,23 +180,89 @@ errors bzip3DecompressBlockTimed(unsigned char* inputData,
         return success;
     }
 
+    if (header.model &
+        ~(BZIP3_MODEL_RLE | BZIP3_MODEL_LZP | BZIP3_MODEL_BWT)) {
+        return corruptedData;
+    }
+
+    if (header.rleSize == 0 || header.lzpSize == 0) return corruptedData;
+    if (!(header.model & BZIP3_MODEL_RLE) && header.rleSize != header.origSize)
+        return corruptedData;
+    if (!(header.model & BZIP3_MODEL_LZP) && header.lzpSize != header.rleSize)
+        return corruptedData;
+
     struct timespec stepStart, stepEnd;
     errors status;
     unsigned char* payload = inputData + sizeof(bzip3Header);
+    unsigned char* bwtDec = NULL;
+    unsigned char* lzpDec = NULL;
 
     unsigned char* stageData = payload;
     unsigned int stageSize = header.compressedSize;
 
     // TODO: 1. Context Mixing / Arithmetic Decode
 
-    // TODO: 2. BWT Retransform
+    // 2. BWT Retransform
+    if (header.model & BZIP3_MODEL_BWT) {
+        if (stageSize != header.lzpSize || header.bwtIndex == 0 ||
+            header.bwtIndex > stageSize) {
+            return freeDecompressBuffers(corruptedData, bwtDec, lzpDec);
+        }
 
-    // TODO: 3. LZP Decode
+        if (timing) clock_gettime(CLOCK_MONOTONIC, &stepStart);
+        bwtDec = malloc(stageSize);
+        if (!bwtDec) {
+            return freeDecompressBuffers(mallocErr, bwtDec, lzpDec);
+        }
+
+        status = bwtRetransform(stageData, stageSize, bwtDec, header.bwtIndex);
+        if (timing) {
+            clock_gettime(CLOCK_MONOTONIC, &stepEnd);
+            timing->bwtTime += getElapsedTime(&stepStart, &stepEnd);
+        }
+        if (status != success) {
+            return freeDecompressBuffers(status, bwtDec, lzpDec);
+        }
+
+        stageData = bwtDec;
+        stageSize = header.lzpSize;
+    }
+
+    // 3. LZP Decode
+    if (header.model & BZIP3_MODEL_LZP) {
+        if (stageSize != header.lzpSize || header.lzpSeqSize == 0 ||
+            header.lzpSeqSize > 8) {
+            return freeDecompressBuffers(corruptedData, bwtDec, lzpDec);
+        }
+
+        if (timing) clock_gettime(CLOCK_MONOTONIC, &stepStart);
+        lzpDec = malloc(header.rleSize);
+        if (!lzpDec) {
+            return freeDecompressBuffers(mallocErr, bwtDec, lzpDec);
+        }
+
+        unsigned int lzpDecSize = 0;
+        status = LZPdecode(stageData, lzpDec, stageSize, &lzpDecSize,
+                           header.lzpSeqSize, header.rleSize);
+        if (timing) {
+            clock_gettime(CLOCK_MONOTONIC, &stepEnd);
+            timing->lzpTime += getElapsedTime(&stepStart, &stepEnd);
+        }
+        free(bwtDec);
+        bwtDec = NULL;
+        if (status != success || lzpDecSize != header.rleSize) {
+            return freeDecompressBuffers(
+                status != success ? status : corruptedData, bwtDec, lzpDec);
+        }
+
+        stageData = lzpDec;
+        stageSize = lzpDecSize;
+    }
 
     // 4. RLE Decode
     if (header.model & BZIP3_MODEL_RLE) {
         if (stageSize != header.rleSize) {
-            return freeDecompressBuffers(corruptedData);
+            return freeDecompressBuffers(corruptedData, bwtDec, lzpDec);
         }
 
         if (timing) clock_gettime(CLOCK_MONOTONIC, &stepStart);
@@ -131,23 +281,31 @@ errors bzip3DecompressBlockTimed(unsigned char* inputData,
                 *outputData = NULL;
             }
             *outputSize = 0;
-            return freeDecompressBuffers(status != success ? status
-                                                           : corruptedData);
+            return freeDecompressBuffers(
+                status != success ? status : corruptedData, bwtDec, lzpDec);
         }
     } else {
         if (stageSize != header.origSize) {
-            return freeDecompressBuffers(corruptedData);
+            return freeDecompressBuffers(corruptedData, bwtDec, lzpDec);
         }
 
-        *outputData = malloc(header.origSize);
-        if (!(*outputData)) {
-            return freeDecompressBuffers(mallocErr);
+        if (stageData == lzpDec && lzpDec != NULL) {
+            *outputData = lzpDec;
+            lzpDec = NULL;
+        } else if (stageData == bwtDec && bwtDec != NULL) {
+            *outputData = bwtDec;
+            bwtDec = NULL;
+        } else {
+            *outputData = malloc(header.origSize);
+            if (!(*outputData)) {
+                return freeDecompressBuffers(mallocErr, bwtDec, lzpDec);
+            }
+            memcpy(*outputData, stageData, header.origSize);
         }
-        memcpy(*outputData, stageData, header.origSize);
         *outputSize = header.origSize;
     }
 
-    return freeDecompressBuffers(success);
+    return freeDecompressBuffers(success, bwtDec, lzpDec);
 }
 
 errors bzip3DecompressBlock(unsigned char* inputData, unsigned int inputSize,
@@ -159,16 +317,60 @@ errors bzip3DecompressBlock(unsigned char* inputData, unsigned int inputSize,
 
 #ifndef BZIP3_TEST
 
+#include <errno.h>
 #include <stdbool.h>
+
+static void printUsage(const char* progName) {
+    fprintf(stderr,
+            "Usage: %s [-d] [-t] [-lb <skip_bytes>] [-ls <seq_size>] "
+            "<file_path> [block_size_kb]\n",
+            progName);
+    fprintf(stderr, "  -d               : Decompress file\n");
+    fprintf(stderr, "  -t               : Measure and display execution time\n");
+    fprintf(stderr,
+            "  -lb <skip_bytes> : LZP minimum match length (%u-%u, default %u)\n",
+            MIN_SKIP_BYTES, UCHAR_MAX, BZIP3_DEFAULT_LZP_SKIP);
+    fprintf(stderr,
+            "  -ls <seq_size>   : LZP context sequence size (1-8, default %u)\n",
+            BZIP3_DEFAULT_LZP_SEQ);
+}
+
+static unsigned char parseLzpOption(const char* flagName, const char* valStr,
+                                    unsigned char minVal, unsigned char maxVal,
+                                    unsigned char defaultVal) {
+    if (!valStr || valStr[0] == '\0') {
+        fprintf(stderr,
+                "Error: Missing value for %s (allowed %u-%u). Using default "
+                "(%u).\n",
+                flagName, minVal, maxVal, defaultVal);
+        return defaultVal;
+    }
+
+    errno = 0;
+    char* endptr = NULL;
+    long long parsed = strtoll(valStr, &endptr, 10);
+    if (errno != 0 || endptr == valStr || *endptr != '\0' ||
+        parsed < (long long)minVal || parsed > (long long)maxVal) {
+        fprintf(stderr,
+                "Error: Invalid value '%s' for %s (allowed %u-%u). Using "
+                "default (%u).\n",
+                valStr, flagName, minVal, maxVal, defaultVal);
+        return defaultVal;
+    }
+
+    return (unsigned char)parsed;
+}
 
 static int processCompressBlock(unsigned char* inputData, unsigned int dataSize,
                                 FILE* outputFile, unsigned long long* totalOrig,
                                 unsigned long long* totalComp,
+                                const bzip3Config* config,
                                 bzip3StepTiming* stepTiming) {
     unsigned char* compressedData = NULL;
     unsigned int compressedSize = 0;
-    errors status = bzip3CompressBlockTimed(
-        inputData, dataSize, &compressedData, &compressedSize, stepTiming);
+    errors status =
+        bzip3CompressBlockTimed(inputData, dataSize, &compressedData,
+                                &compressedSize, config, stepTiming);
     if (status != success) {
         fprintf(stderr, "Compression failed with error: %d\n", status);
         return status;
@@ -193,6 +395,7 @@ static int processCompressBlock(unsigned char* inputData, unsigned int dataSize,
 static int runCompression(const char* filePath, unsigned int blockSize,
                           unsigned long long* totalOrigBytes,
                           unsigned long long* totalCompBytes,
+                          const bzip3Config* config,
                           bzip3StepTiming* stepTiming) {
     char outPath[1024];
     snprintf(outPath, sizeof(outPath), "%s.bz3", filePath);
@@ -222,9 +425,9 @@ static int runCompression(const char* filePath, unsigned int blockSize,
 
     while ((bytesRead = fread(inputData, 1, blockSize, inputFile)) > 0) {
         unsigned int currentSize = (unsigned int)bytesRead;
-        int status =
-            processCompressBlock(inputData, currentSize, outputFile,
-                                 totalOrigBytes, totalCompBytes, stepTiming);
+        int status = processCompressBlock(inputData, currentSize, outputFile,
+                                          totalOrigBytes, totalCompBytes,
+                                          config, stepTiming);
         if (status != success) {
             free(inputData);
             fclose(inputFile);
@@ -407,28 +610,44 @@ int main(int argc, char** argv) {
     bool timed = false;
     const char* filePath = NULL;
     const char* blockSizeStr = NULL;
+    bzip3Config config = {
+        .lzpSeqSize = BZIP3_DEFAULT_LZP_SEQ,
+        .lzpSkipBytes = BZIP3_DEFAULT_LZP_SKIP,
+    };
 
     for (int i = 1; i < argc; i++) {
-        if (argv[i][0] == '-' && argv[i][1] != '\0') {
+        if (strncmp(argv[i], "-lb", 3) == 0) {
+            const char* valStr = NULL;
+            if (argv[i][3] != '\0') {
+                valStr = argv[i] + 3;
+            } else if (i + 1 < argc) {
+                valStr = argv[++i];
+            }
+            config.lzpSkipBytes =
+                parseLzpOption("-lb", valStr, MIN_SKIP_BYTES, UCHAR_MAX,
+                               BZIP3_DEFAULT_LZP_SKIP);
+        } else if (strncmp(argv[i], "-ls", 3) == 0) {
+            const char* valStr = NULL;
+            if (argv[i][3] != '\0') {
+                valStr = argv[i] + 3;
+            } else if (i + 1 < argc) {
+                valStr = argv[++i];
+            }
+            config.lzpSeqSize =
+                parseLzpOption("-ls", valStr, 1, 8, BZIP3_DEFAULT_LZP_SEQ);
+        } else if (argv[i][0] == '-' && argv[i][1] != '\0') {
             for (int j = 1; argv[i][j] != '\0'; j++) {
                 if (argv[i][j] == 'd') {
                     decompress = true;
                 } else if (argv[i][j] == 't') {
                     timed = true;
                 } else if (argv[i][j] == 'h') {
-                    fprintf(stderr,
-                            "Usage: %s [-d] [-t] <file_path> [block_size_kb]\n",
-                            argv[0]);
-                    fprintf(stderr, "  -d : Decompress file\n");
-                    fprintf(stderr,
-                            "  -t : Measure and display execution time\n");
+                    printUsage(argv[0]);
                     return success;
                 } else {
                     fprintf(stderr, "Unknown option: -%c\n", argv[i][j]);
-                    fprintf(stderr,
-                            "Usage: %s [-d] [-t] <file_path> [block_size_kb]\n",
-                            argv[0]);
-                    return generalError;
+                    printUsage(argv[0]);
+                    return configError;
                 }
             }
         } else {
@@ -438,20 +657,15 @@ int main(int argc, char** argv) {
                 blockSizeStr = argv[i];
             } else {
                 fprintf(stderr, "Unexpected extra argument: %s\n", argv[i]);
-                fprintf(stderr,
-                        "Usage: %s [-d] [-t] <file_path> [block_size_kb]\n",
-                        argv[0]);
-                return generalError;
+                printUsage(argv[0]);
+                return configError;
             }
         }
     }
 
     if (!filePath) {
-        fprintf(stderr, "Usage: %s [-d] [-t] <file_path> [block_size_kb]\n",
-                argv[0]);
-        fprintf(stderr, "  -d : Decompress file\n");
-        fprintf(stderr, "  -t : Measure and display execution time\n");
-        return generalError;
+        printUsage(argv[0]);
+        return configError;
     }
 
     // Default block size is 16 MB
@@ -463,12 +677,12 @@ int main(int argc, char** argv) {
 
         if (endptr == blockSizeStr || *endptr != '\0') {
             fprintf(stderr, "Invalid block size. Must be a valid number.\n");
-            return generalError;
+            return configError;
         }
 
         if (kb <= 0) {
             fprintf(stderr, "Invalid block size. Must be > 0.\n");
-            return generalError;
+            return configError;
         }
 
         if (kb > (long long)(UINT_MAX / 1024)) {
@@ -494,8 +708,9 @@ int main(int argc, char** argv) {
         status = runDecompression(filePath, &totalCompBytes, &totalOrigBytes,
                                   timed ? &stepTiming : NULL);
     } else {
-        status = runCompression(filePath, blockSize, &totalOrigBytes,
-                                &totalCompBytes, timed ? &stepTiming : NULL);
+        status =
+            runCompression(filePath, blockSize, &totalOrigBytes,
+                           &totalCompBytes, &config, timed ? &stepTiming : NULL);
     }
 
     if (status != success) {

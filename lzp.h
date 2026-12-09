@@ -13,4 +13,8 @@ errors LZPencode(unsigned char* input, unsigned char* output,
                  unsigned int inputSize, unsigned int* outputSize,
                  unsigned char sequenceSize, unsigned char skipBytesSize);
 
+errors LZPdecode(unsigned char* input, unsigned char* output,
+                 unsigned int inputSize, unsigned int* outputSize,
+                 unsigned char sequenceSize, unsigned int expectedOutputSize);
+
 #endif

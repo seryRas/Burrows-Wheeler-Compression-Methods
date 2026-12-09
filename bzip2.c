@@ -560,7 +560,7 @@ int main(int argc, char** argv) {
                     fprintf(stderr,
                             "Usage: %s [-d] [-t] <file_path> [block_size_kb]\n",
                             argv[0]);
-                    return generalError;
+                    return configError;
                 }
             }
         } else {
@@ -573,7 +573,7 @@ int main(int argc, char** argv) {
                 fprintf(stderr,
                         "Usage: %s [-d] [-t] <file_path> [block_size_kb]\n",
                         argv[0]);
-                return generalError;
+                return configError;
             }
         }
     }
@@ -583,7 +583,7 @@ int main(int argc, char** argv) {
                 argv[0]);
         fprintf(stderr, "  -d : Decompress file\n");
         fprintf(stderr, "  -t : Measure and display execution time\n");
-        return generalError;
+        return configError;
     }
 
     // Default block size is 900KB
@@ -595,12 +595,12 @@ int main(int argc, char** argv) {
 
         if (endptr == blockSizeStr || *endptr != '\0') {
             fprintf(stderr, "Invalid block size. Must be a valid number.\n");
-            return generalError;
+            return configError;
         }
 
         if (kb <= 0) {
             fprintf(stderr, "Invalid block size. Must be > 0.\n");
-            return generalError;
+            return configError;
         }
 
         if (kb > (long long)(UINT_MAX / 1024)) {
