@@ -525,7 +525,7 @@ errors bwtTransform(unsigned char* input, unsigned int inputSize,
         calloc(BITVECTOR_BYTE_COUNT(saLen), sizeof(unsigned char));
     if (!typedOut) return mallocErr;
 
-    unsigned int charCounts[AMOUNT_OF_VALUES] = {0};
+    unsigned int charCounts[ALPHABET_SIZE] = {0};
     if (sortTypes(inputSize, input, typedOut, charCounts) == ALL_SAME_INPUT) {
         *bwtIndex = inputSize;
         memcpy(output, input, inputSize);
@@ -539,16 +539,16 @@ errors bwtTransform(unsigned char* input, unsigned int inputSize,
         return mallocErr;
     }
 
-    unsigned int bucketBounds[AMOUNT_OF_VALUES];
+    unsigned int bucketBounds[ALPHABET_SIZE];
     memset(suffixArr, 0xFF, (size_t)saLen * sizeof(unsigned int));
 
-    fillBucketBounds(bucketBounds, charCounts, AMOUNT_OF_VALUES, true);
+    fillBucketBounds(bucketBounds, charCounts, ALPHABET_SIZE, true);
     fillLms(typedOut, bucketBounds, suffixArr, inputSize, input);
 
-    fillBucketBounds(bucketBounds, charCounts, AMOUNT_OF_VALUES, false);
+    fillBucketBounds(bucketBounds, charCounts, ALPHABET_SIZE, false);
     lInductionSort(suffixArr, bucketBounds, typedOut, input, inputSize);
 
-    fillBucketBounds(bucketBounds, charCounts, AMOUNT_OF_VALUES, true);
+    fillBucketBounds(bucketBounds, charCounts, ALPHABET_SIZE, true);
     sInductionSort(suffixArr, bucketBounds, typedOut, input, inputSize);
 
     unsigned int lmsCount = 0;
@@ -562,13 +562,13 @@ errors bwtTransform(unsigned char* input, unsigned int inputSize,
 
     memset(suffixArr + lmsCount, 0xFF,
            (size_t)(saLen - lmsCount) * sizeof(unsigned int));
-    fillBucketBounds(bucketBounds, charCounts, AMOUNT_OF_VALUES, true);
+    fillBucketBounds(bucketBounds, charCounts, ALPHABET_SIZE, true);
     finalLmsFill(input, inputSize, lmsCount, bucketBounds, suffixArr);
 
-    fillBucketBounds(bucketBounds, charCounts, AMOUNT_OF_VALUES, false);
+    fillBucketBounds(bucketBounds, charCounts, ALPHABET_SIZE, false);
     lInductionSort(suffixArr, bucketBounds, typedOut, input, inputSize);
 
-    fillBucketBounds(bucketBounds, charCounts, AMOUNT_OF_VALUES, true);
+    fillBucketBounds(bucketBounds, charCounts, ALPHABET_SIZE, true);
     sInductionSort(suffixArr, bucketBounds, typedOut, input, inputSize);
 
     free(typedOut);
@@ -598,14 +598,14 @@ errors bwtRetransform(unsigned char* input, unsigned int inputSize,
     unsigned int* lf = malloc(sizeof(unsigned int) * (size_t)inputSize);
     if (!lf) return mallocErr;
 
-    unsigned int count[AMOUNT_OF_VALUES] = {0};
+    unsigned int count[ALPHABET_SIZE] = {0};
     for (unsigned int i = 0; i < inputSize; i++) {
         count[input[i]]++;
     }
 
-    unsigned int fStart[AMOUNT_OF_VALUES] = {0};
+    unsigned int fStart[ALPHABET_SIZE] = {0};
     unsigned int sum = 1;
-    for (int i = 0; i < AMOUNT_OF_VALUES; i++) {
+    for (int i = 0; i < ALPHABET_SIZE; i++) {
         fStart[i] = sum;
         sum += count[i];
     }

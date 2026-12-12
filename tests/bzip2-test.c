@@ -9,7 +9,7 @@
 static unsigned int buildDict(const unsigned char* inUseMap,
                               unsigned char* dict) {
     unsigned int size = 0;
-    for (unsigned int i = 0; i < AMOUNT_OF_VALUES; i++) {
+    for (unsigned int i = 0; i < ALPHABET_SIZE; i++) {
         if (inUseMap[i / 8] & (1 << (i % 8))) dict[size++] = (unsigned char)i;
     }
     return size;
@@ -83,7 +83,7 @@ static bool pipelineRoundTrip(const unsigned char* input, unsigned int n,
     unsigned char *mtfDec = NULL, *bwtDec = NULL, *rle1Dec = NULL,
                   *final = NULL;
     unsigned int rle1N = 0, rle2N = 0, mtfDecN = 0, finalN = 0;
-    unsigned char dict[AMOUNT_OF_VALUES];
+    unsigned char dict[ALPHABET_SIZE];
     unsigned int dictN = 0;
     bzip2Header header;
     memset(&header, 0, sizeof(header));

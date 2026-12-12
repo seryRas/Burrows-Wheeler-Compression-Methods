@@ -1,11 +1,13 @@
 #ifndef BIT_OPERATORS_C
 #define BIT_OPERATORS_C
 
+#include <limits.h>
 #include <stdlib.h>
 
 #include "errors.h"
 
-#define BITS_IN_BYTE 8
+#define UINT_BITS (sizeof(unsigned int) * CHAR_BIT)
+#define TOP_BYTE_SHIFT (UINT_BITS - CHAR_BIT)
 
 typedef struct {
     unsigned int leftoverBits;
@@ -22,32 +24,25 @@ typedef struct {
 
 static inline void writeData(unsigned char size, unsigned int value,
                              unsigned char* output, writerData* data) {
-    data->leftoverBits |=
-        value << ((sizeof(unsigned int) * BITS_IN_BYTE) - data->bitAmount - size);
+    data->leftoverBits |= value << (UINT_BITS - data->bitAmount - size);
     data->bitAmount += size;
-    while (data->bitAmount >= sizeof(unsigned char) * BITS_IN_BYTE) {
+    while (data->bitAmount >= CHAR_BIT) {
         output[data->outputIdx++] =
-            (unsigned char)(data->leftoverBits >>
-                            (sizeof(unsigned int) - sizeof(unsigned char)) *
-                                BITS_IN_BYTE);
-        data->leftoverBits = data->leftoverBits
-                             << sizeof(unsigned char) * BITS_IN_BYTE;
-        data->bitAmount -= sizeof(unsigned char) * BITS_IN_BYTE;
+            (unsigned char)(data->leftoverBits >> TOP_BYTE_SHIFT);
+        data->leftoverBits <<= CHAR_BIT;
+        data->bitAmount -= CHAR_BIT;
     }
 }
 
 static inline void readerFillData(unsigned char* input, readerData* data) {
-    while (data->bitAmount <=
-           (sizeof(unsigned int) - sizeof(unsigned char)) * BITS_IN_BYTE) {
+    while (data->bitAmount <= TOP_BYTE_SHIFT) {
         unsigned char byte = 0;
         if (data->inputSize == 0 || data->inputIdx < data->inputSize) {
             byte = input[data->inputIdx++];
         }
         data->incomingBits |=
-            ((unsigned int)byte)
-            << (((sizeof(unsigned int) - sizeof(unsigned char)) * BITS_IN_BYTE) -
-                   data->bitAmount);
-        data->bitAmount += sizeof(unsigned char) * BITS_IN_BYTE;
+            ((unsigned int)byte) << (TOP_BYTE_SHIFT - data->bitAmount);
+        data->bitAmount += CHAR_BIT;
     }
 }
 
@@ -55,8 +50,7 @@ static inline unsigned short readerGetBits(unsigned char amount,
                                            readerData* data,
                                            unsigned char* input) {
     if (data->bitAmount < amount) readerFillData(input, data);
-    return (unsigned short)(data->incomingBits >>
-                            ((sizeof(unsigned int) * BITS_IN_BYTE) - amount));
+    return (unsigned short)(data->incomingBits >> (UINT_BITS - amount));
 }
 
 static inline void readerMoveBits(unsigned char amount, readerData* data) {

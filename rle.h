@@ -1,11 +1,19 @@
 #ifndef RLE_H
 #define RLE_H
 
+#include <limits.h>
 #include <stdbool.h>
 
 #include "errors.h"
 
 #define SEQ_MAXLEN 4
+#define RLE2_ZERO_SYMBOL 0
+#define RLE2_EOB_COUNT 0
+
+#define IN_USE_SET(map, val) \
+    ((map)[(val) / CHAR_BIT] |= (unsigned char)(1u << ((val) % CHAR_BIT)))
+#define IN_USE_GET(map, val) \
+    (((map)[(val) / CHAR_BIT] & (1u << ((val) % CHAR_BIT))) != 0)
 
 typedef struct {
     unsigned char* next;

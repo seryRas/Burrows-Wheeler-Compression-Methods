@@ -12,6 +12,10 @@
 
 #define BZIP3_DEFAULT_LZP_SEQ 4
 #define BZIP3_DEFAULT_LZP_SKIP 40
+#define BZIP3_DEFAULT_BLOCK_SIZE (16 * 1024 * 1024)
+#ifndef MAX_PATH_LEN
+#define MAX_PATH_LEN 1024
+#endif
 
 typedef struct {
     unsigned int bwtIndex;        // BWT initial index
@@ -20,7 +24,7 @@ typedef struct {
     unsigned int lzpSize;         // Size after LZP (rleSize if skipped)
     unsigned int compressedSize;  // Size of compressed payload
     unsigned char model;          // Bitmask of applied stages (BZIP3_MODEL_*)
-    unsigned char lzpSeqSize;     // LZP context sequence size (1..8)
+    unsigned char lzpSeqSize;     // LZP context sequence size (0 = skipped, 2..8)
 } bzip3Header;
 
 typedef struct {

@@ -62,6 +62,7 @@ rle-test
 mtf-test
 huffman-test
 lzp-test
+arithmetic-test
 bzip2-test
 bzip3-test
 testdata
@@ -70,4 +71,6 @@ largetest.txt
 test.txt
 enwik9
 enwik8
-./sablona2025/*
+
+BP
+ideas.txt

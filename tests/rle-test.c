@@ -3,7 +3,7 @@
 
 // AI GENERATED FILE
 #define IN_USE_MAP_SIZE 32
-#define AMOUNT_OF_VALUES 256
+#define ALPHABET_SIZE 256
 
 static bool mapHas(const unsigned char* map, unsigned char c) {
     return (map[c / 8] >> (c % 8)) & 1;
@@ -11,7 +11,7 @@ static bool mapHas(const unsigned char* map, unsigned char c) {
 
 static unsigned int mapCount(const unsigned char* map) {
     unsigned int n = 0;
-    for (unsigned int i = 0; i < AMOUNT_OF_VALUES; i++) n += mapHas(map, i);
+    for (unsigned int i = 0; i < ALPHABET_SIZE; i++) n += mapHas(map, i);
     return n;
 }
 

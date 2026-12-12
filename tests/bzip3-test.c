@@ -357,9 +357,9 @@ static bool testCustomLzpConfig(void) {
     unsigned char* d = malloc(n);
     for (unsigned int i = 0; i < 40; i++) memcpy(d + i * pLen, phrase, pLen);
 
-    unsigned char seqs[] = {1, 2, 4, 6, 8};
+    unsigned char seqs[] = {2, 4, 6, 8};
     unsigned char skips[] = {MIN_SKIP_BYTES, 20, 40, 128};
-    for (int s = 0; s < 5; s++) {
+    for (int s = 0; s < 4; s++) {
         for (int k = 0; k < 4; k++) {
             bzip3Config cfg = {
                 .lzpSeqSize = seqs[s],
@@ -396,12 +396,43 @@ static bool testCustomLzpConfig(void) {
     return true;
 }
 
+static bool testLzpDisabledWithSeqZero(void) {
+    const char* phrase =
+        "The quick brown fox jumps over the lazy dog 0123456789! "
+        "Pack my box with five dozen liquor jugs. ";
+    unsigned int pLen = (unsigned int)strlen(phrase);
+    unsigned int n = pLen * 40;
+    unsigned char* d = malloc(n);
+    for (unsigned int i = 0; i < 40; i++) memcpy(d + i * pLen, phrase, pLen);
+
+    bzip3Config cfg = {.lzpSeqSize = 0, .lzpSkipBytes = BZIP3_DEFAULT_LZP_SKIP};
+    bzip3StepTiming timing = {0};
+    unsigned char* comp = NULL;
+    unsigned int compN = 0;
+    EXPECT(bzip3CompressBlockTimed(d, n, &comp, &compN, &cfg, &timing) ==
+           success);
+
+    bzip3Header hdr;
+    memcpy(&hdr, comp, sizeof(bzip3Header));
+    EXPECT((hdr.model & BZIP3_MODEL_LZP) == 0);
+    EXPECT(timing.lzpTime == 0.0);
+
+    unsigned char* dec = NULL;
+    unsigned int decN = 0;
+    errors st = bzip3DecompressBlock(comp, compN, &dec, &decN);
+    free(comp);
+    bool ok = (st == success && bytesMatch(dec, decN, d, n));
+    free(dec);
+    free(d);
+    return ok;
+}
+
 static bool testInvalidLzpConfig(void) {
     unsigned char d[] = "hello world";
     unsigned char* comp = NULL;
     unsigned int compN = 0;
 
-    bzip3Config bad1 = {.lzpSeqSize = 0, .lzpSkipBytes = 40};
+    bzip3Config bad1 = {.lzpSeqSize = 1, .lzpSkipBytes = 40};
     bzip3Config bad2 = {.lzpSeqSize = 9, .lzpSkipBytes = 40};
     bzip3Config bad3 = {.lzpSeqSize = 4, .lzpSkipBytes = MIN_SKIP_BYTES - 1};
 
@@ -446,6 +477,7 @@ int main(void) {
          testTimingFieldsPopulated},
         {"Bzip3 config: custom LZP seqSize & skipBytes round-trip",
          testCustomLzpConfig},
+        {"Bzip3 config: seqSize == 0 skips LZP", testLzpDisabledWithSeqZero},
         {"Bzip3 config: invalid LZP config -> configError",
          testInvalidLzpConfig},
     };

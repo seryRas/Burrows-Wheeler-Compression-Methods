@@ -104,8 +104,7 @@ errors huffmanEncode(unsigned int* frequencyMap, unsigned char* input,
         }
 
         if (heapSize == 1) {
-            unsigned int outSize =
-                (inputSize + 7) / BITS_IN_BYTE + HUFFMAN_HEADER;
+            unsigned int outSize = BITS_TO_BYTES(inputSize) + HUFFMAN_HEADER;
             *output = calloc(outSize, sizeof(unsigned char));
             if (!(*output)) return mallocErr;
             (*output)[heapArr[0]] = 1;
@@ -146,7 +145,7 @@ errors huffmanEncode(unsigned int* frequencyMap, unsigned char* input,
     for (int i = 0; i < ALPHABET_SIZE; i++)
         payloadBits += frequencyMap[i] * map[i].length;
 
-    unsigned int payloadBytes = (payloadBits + 7) / BITS_IN_BYTE;
+    unsigned int payloadBytes = BITS_TO_BYTES(payloadBits);
 
     *output = malloc(sizeof(unsigned char) * payloadBytes + HUFFMAN_HEADER);
     if (!(*output)) return mallocErr;
@@ -163,7 +162,7 @@ errors huffmanEncode(unsigned int* frequencyMap, unsigned char* input,
 
     if (writerInfo.bitAmount > 0) {
         (*output)[writerInfo.outputIdx++] =
-            (unsigned char)(writerInfo.leftoverBits >> 24);
+            (unsigned char)(writerInfo.leftoverBits >> TOP_BYTE_SHIFT);
     }
 
     *outputSize = (unsigned int)writerInfo.outputIdx;
@@ -209,7 +208,7 @@ errors huffmanDecode(unsigned char* input, unsigned int inputSize,
     unsigned short nextCode[MAX_DEPTH + 1] = {0};
     getInitialCodes(nextCode, depthCounts);
 
-    DecodeEntry decodeTable[1 << MAX_DEPTH] = {0};
+    DecodeEntry decodeTable[DECODE_TABLE_SIZE] = {0};
 
     for (int sym = 0; sym < ALPHABET_SIZE; sym++) {
         unsigned char len = lengths[sym];

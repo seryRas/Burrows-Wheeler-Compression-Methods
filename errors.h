@@ -10,6 +10,7 @@ typedef enum {
     sizeTooBig,
     corruptedData,
     configError,
+    resultBigger
 } errors;
 
 #endif

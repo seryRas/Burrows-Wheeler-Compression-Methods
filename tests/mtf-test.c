@@ -3,12 +3,12 @@
 
 // AI GENERATED FILE
 #define IN_USE_MAP_SIZE 32
-#define AMOUNT_OF_VALUES 256
+#define ALPHABET_SIZE 256
 
 static unsigned int buildDict(const unsigned char* inUseMap,
                               unsigned char* dict) {
     unsigned int size = 0;
-    for (unsigned int i = 0; i < AMOUNT_OF_VALUES; i++) {
+    for (unsigned int i = 0; i < ALPHABET_SIZE; i++) {
         if (inUseMap[i / 8] & (1 << (i % 8))) dict[size++] = (unsigned char)i;
     }
     return size;

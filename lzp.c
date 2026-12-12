@@ -10,7 +10,8 @@ uint16_t hash(uint64_t input) {
 errors LZPencode(unsigned char* input, unsigned char* output,
                  unsigned int inputSize, unsigned int* outputSize,
                  unsigned char sequenceSize, unsigned char skipBytesSize) {
-    if (sequenceSize == 0 || sequenceSize > 8 || skipBytesSize < MIN_SKIP_BYTES)
+    if (sequenceSize < MIN_SEQUENCE_SIZE || sequenceSize > MAX_SEQUENCE_SIZE ||
+        skipBytesSize < MIN_SKIP_BYTES)
         return configError;
 
     *outputSize = 0;
@@ -21,11 +22,10 @@ errors LZPencode(unsigned char* input, unsigned char* output,
         return success;
     }
 
-    unsigned int* hashTable = calloc(__UINT16_MAX__ + 1, sizeof(unsigned int));
+    unsigned int* hashTable = calloc(LZP_HASH_TABLE_SIZE, sizeof(unsigned int));
     if (!hashTable) return mallocErr;
     uint64_t context = 0;
-    uint64_t mask =
-        (sequenceSize == 8) ? ~0ULL : ((1ULL << (sequenceSize * 8)) - 1ULL);
+    uint64_t mask = LZP_CONTEXT_MASK(sequenceSize);
     unsigned int index = 0;
     while (index < sequenceSize) {
         context = context << 8;
@@ -81,7 +81,8 @@ errors LZPencode(unsigned char* input, unsigned char* output,
 errors LZPdecode(unsigned char* input, unsigned char* output,
                  unsigned int inputSize, unsigned int* outputSize,
                  unsigned char sequenceSize, unsigned int expectedOutputSize) {
-    if (sequenceSize == 0 || sequenceSize > 8) return configError;
+    if (sequenceSize < MIN_SEQUENCE_SIZE || sequenceSize > MAX_SEQUENCE_SIZE)
+        return configError;
 
     *outputSize = 0;
 
@@ -94,11 +95,10 @@ errors LZPdecode(unsigned char* input, unsigned char* output,
 
     if (sequenceSize > expectedOutputSize) return corruptedData;
 
-    unsigned int* hashTable = calloc(__UINT16_MAX__ + 1, sizeof(unsigned int));
+    unsigned int* hashTable = calloc(LZP_HASH_TABLE_SIZE, sizeof(unsigned int));
     if (!hashTable) return mallocErr;
     uint64_t context = 0;
-    uint64_t mask =
-        (sequenceSize == 8) ? ~0ULL : ((1ULL << (sequenceSize * 8)) - 1ULL);
+    uint64_t mask = LZP_CONTEXT_MASK(sequenceSize);
     unsigned int index = 0;
     while (index < sequenceSize) {
         context = context << 8;

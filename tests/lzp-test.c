@@ -98,12 +98,14 @@ static bool testConfigErrors(void) {
     unsigned int outSize = 0;
 
     EXPECT(LZPencode(in, out, 32, &outSize, 0, MIN_SKIP_BYTES) == configError);
+    EXPECT(LZPencode(in, out, 32, &outSize, 1, MIN_SKIP_BYTES) == configError);
     EXPECT(LZPencode(in, out, 32, &outSize, 9, MIN_SKIP_BYTES) == configError);
     EXPECT(LZPencode(in, out, 32, &outSize, 4, 0) == configError);
     EXPECT(LZPencode(in, out, 32, &outSize, 4, MIN_SKIP_BYTES - 1) ==
            configError);
 
     EXPECT(LZPdecode(in, out, 32, &outSize, 0, 32) == configError);
+    EXPECT(LZPdecode(in, out, 32, &outSize, 1, 32) == configError);
     EXPECT(LZPdecode(in, out, 32, &outSize, 9, 32) == configError);
     return true;
 }
@@ -113,8 +115,8 @@ static bool testConfigErrors(void) {
 // ============================================================================
 
 static bool testSmallSizes(void) {
-    unsigned char seqSizes[] = {1, 2, 4, 8};
-    for (int s = 0; s < 4; s++) {
+    unsigned char seqSizes[] = {2, 4, 8};
+    for (int s = 0; s < 3; s++) {
         for (unsigned int n = 0; n <= 20; n++) {
             unsigned char buf[20];
             for (unsigned int i = 0; i < n; i++)
@@ -261,7 +263,7 @@ static bool testOverlappingMatches(void) {
 }
 
 // ============================================================================
-//  6. All sequenceSize values (1 .. 8) & context rebuild after matches
+//  6. All sequenceSize values (2 .. 8) & context rebuild after matches
 // ============================================================================
 
 static bool testAllSequenceSizes(void) {
@@ -276,7 +278,8 @@ static bool testAllSequenceSizes(void) {
         if (i % 257 == 0) buf[i] ^= 0x55;
     }
 
-    for (unsigned char seq = 1; seq <= 8; seq++) {
+    for (unsigned char seq = MIN_SEQUENCE_SIZE; seq <= MAX_SEQUENCE_SIZE;
+         seq++) {
         unsigned int compSize = 0;
         if (!roundTrip(buf, n, seq, MIN_SKIP_BYTES, &compSize)) {
             printf("    failed for sequenceSize=%u\n", seq);
@@ -456,7 +459,7 @@ static bool testCorpusEcoli(void) {
 int main(void) {
     testEntry tests[] = {
         {"Config errors (invalid seqSize / skipSize)", testConfigErrors},
-        {"Small & empty inputs (0..20 B, seq 1/2/4/8)", testSmallSizes},
+        {"Small & empty inputs (0..20 B, seq 2/4/8)", testSmallSizes},
         {"All ESCAPE_BYTE (0x0B) runs", testAllEscapeBytes},
         {"ESCAPE_BYTE immediately triggering a match",
          testEscapeByteTriggeringMatch},
@@ -464,7 +467,7 @@ int main(void) {
         {"Exact match length boundaries (11..1000, incl. 255+0x0B)",
          testMatchLengthBoundaries},
         {"Overlapping matches (periods 1, 4, 7)", testOverlappingMatches},
-        {"All sequence sizes (1..8) + context rebuild", testAllSequenceSizes},
+        {"All sequence sizes (2..8) + context rebuild", testAllSequenceSizes},
         {"All 256 byte values repeated 50x", testAll256SymbolsRepeated},
         {"50 KB random binary data", testRandomBinary},
         {"100 KB random repeated phrases", testRandomRepeatedPhrases},

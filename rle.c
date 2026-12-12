@@ -24,7 +24,7 @@ errors RLE1encode(unsigned char* input, unsigned int inputSize,
     unsigned char val;
 
     val = input[index];
-    if (inUseMap) inUseMap[val / 8] |= (1 << (val % 8));
+    if (inUseMap) IN_USE_SET(inUseMap, val);
     (*output)[outputIndex++] = val;
 
     unsigned char lastChar = input[index++];
@@ -34,7 +34,7 @@ errors RLE1encode(unsigned char* input, unsigned int inputSize,
             count++;
             if (count == UCHAR_MAX + SEQ_MAXLEN) {
                 val = count - SEQ_MAXLEN;
-                if (inUseMap) inUseMap[val / 8] |= (1 << (val % 8));
+                if (inUseMap) IN_USE_SET(inUseMap, val);
                 (*output)[outputIndex++] = val;
                 count = 0;
                 index++;
@@ -47,7 +47,7 @@ errors RLE1encode(unsigned char* input, unsigned int inputSize,
         } else {
             if (count >= SEQ_MAXLEN) {
                 val = count - SEQ_MAXLEN;
-                if (inUseMap) inUseMap[val / 8] |= (1 << (val % 8));
+                if (inUseMap) IN_USE_SET(inUseMap, val);
                 (*output)[outputIndex++] = val;
             }
             lastChar = input[index];
@@ -55,13 +55,13 @@ errors RLE1encode(unsigned char* input, unsigned int inputSize,
         }
 
         val = input[index++];
-        if (inUseMap) inUseMap[val / 8] |= (1 << (val % 8));
+        if (inUseMap) IN_USE_SET(inUseMap, val);
         (*output)[outputIndex++] = val;
     }
 
     if (count >= SEQ_MAXLEN) {
         val = count - SEQ_MAXLEN;
-        if (inUseMap) inUseMap[val / 8] |= (1 << (val % 8));
+        if (inUseMap) IN_USE_SET(inUseMap, val);
         (*output)[outputIndex++] = val;
     }
 
@@ -147,9 +147,9 @@ errors RLE2encode(unsigned char* input, unsigned int inputSize,
     unsigned int outIdx = 0;
 
     while (inIdx < inputSize) {
-        if (input[inIdx] == 0) {
+        if (input[inIdx] == RLE2_ZERO_SYMBOL) {
             unsigned int zeroCount = 0;
-            while (inIdx < inputSize && input[inIdx] == 0) {
+            while (inIdx < inputSize && input[inIdx] == RLE2_ZERO_SYMBOL) {
                 zeroCount++;
                 inIdx++;
             }
@@ -158,8 +158,8 @@ errors RLE2encode(unsigned char* input, unsigned int inputSize,
                 unsigned char chunk = (zeroCount > UCHAR_MAX)
                                           ? UCHAR_MAX
                                           : (unsigned char)zeroCount;
-                (*output)[outIdx++] = 0;
-                if (freqMap) freqMap[0]++;
+                (*output)[outIdx++] = RLE2_ZERO_SYMBOL;
+                if (freqMap) freqMap[RLE2_ZERO_SYMBOL]++;
                 (*output)[outIdx++] = chunk;
                 if (freqMap) freqMap[chunk]++;
                 zeroCount -= chunk;
@@ -171,10 +171,10 @@ errors RLE2encode(unsigned char* input, unsigned int inputSize,
         }
     }
 
-    (*output)[outIdx++] = 0;
-    if (freqMap) freqMap[0]++;
-    (*output)[outIdx++] = 0;
-    if (freqMap) freqMap[0]++;
+    (*output)[outIdx++] = RLE2_ZERO_SYMBOL;
+    if (freqMap) freqMap[RLE2_ZERO_SYMBOL]++;
+    (*output)[outIdx++] = RLE2_EOB_COUNT;
+    if (freqMap) freqMap[RLE2_EOB_COUNT]++;
 
     *outputSize = outIdx;
     return success;
@@ -206,7 +206,7 @@ errors RLE2decode(unsigned char* input, unsigned int inputSize,
     while (inIdx < inputSize) {
         unsigned char c = input[inIdx++];
 
-        if (c != 0) {
+        if (c != RLE2_ZERO_SYMBOL) {
             if (outIdx >= expectedOutputSize)
                 return corruptedRLE2(output, outputSize);
             (*output)[outIdx++] = c;
@@ -216,14 +216,14 @@ errors RLE2decode(unsigned char* input, unsigned int inputSize,
         if (inIdx >= inputSize) return corruptedRLE2(output, outputSize);
         unsigned char count = input[inIdx++];
 
-        if (count == 0) {
+        if (count == RLE2_EOB_COUNT) {
             eobFound = true;
             break;
         }
 
         if (count > expectedOutputSize - outIdx)
             return corruptedRLE2(output, outputSize);
-        memset(*output + outIdx, 0, count);
+        memset(*output + outIdx, RLE2_ZERO_SYMBOL, count);
         outIdx += count;
     }
 

@@ -37,7 +37,9 @@ errors bzip3CompressBlockTimed(unsigned char* inputData, unsigned int dataSize,
     unsigned char lzpSkipBytes =
         config ? config->lzpSkipBytes : BZIP3_DEFAULT_LZP_SKIP;
 
-    if (lzpSeqSize == 0 || lzpSeqSize > 8 || lzpSkipBytes < MIN_SKIP_BYTES) {
+    if (lzpSeqSize > MAX_SEQUENCE_SIZE ||
+        (lzpSeqSize > 0 && (lzpSeqSize < MIN_SEQUENCE_SIZE ||
+                            lzpSkipBytes < MIN_SKIP_BYTES))) {
         return configError;
     }
 
@@ -82,8 +84,8 @@ errors bzip3CompressBlockTimed(unsigned char* inputData, unsigned int dataSize,
     }
     header.lzpSize = stageSize;
 
-    // 2. LZP (used only if block is shrinked)
-    if (stageSize <= UINT_MAX / 2 &&
+    // 2. LZP (used only if enabled and block is shrinked)
+    if (lzpSeqSize > 0 && stageSize <= UINT_MAX / 2 &&
         stageSize >= (unsigned int)lzpSeqSize + (unsigned int)lzpSkipBytes) {
         lzpOut = malloc((size_t)stageSize * 2);
         if (!lzpOut)
@@ -230,8 +232,9 @@ errors bzip3DecompressBlockTimed(unsigned char* inputData,
 
     // 3. LZP Decode
     if (header.model & BZIP3_MODEL_LZP) {
-        if (stageSize != header.lzpSize || header.lzpSeqSize == 0 ||
-            header.lzpSeqSize > 8) {
+        if (stageSize != header.lzpSize ||
+            header.lzpSeqSize < MIN_SEQUENCE_SIZE ||
+            header.lzpSeqSize > MAX_SEQUENCE_SIZE) {
             return freeDecompressBuffers(corruptedData, bwtDec, lzpDec);
         }
 
@@ -331,30 +334,48 @@ static void printUsage(const char* progName) {
             "  -lb <skip_bytes> : LZP minimum match length (%u-%u, default %u)\n",
             MIN_SKIP_BYTES, UCHAR_MAX, BZIP3_DEFAULT_LZP_SKIP);
     fprintf(stderr,
-            "  -ls <seq_size>   : LZP context sequence size (1-8, default %u)\n",
-            BZIP3_DEFAULT_LZP_SEQ);
+            "  -ls <seq_size>   : LZP context sequence size (0 skips LZP, or "
+            "%u-%u, default %u)\n",
+            MIN_SEQUENCE_SIZE, MAX_SEQUENCE_SIZE, BZIP3_DEFAULT_LZP_SEQ);
 }
 
 static unsigned char parseLzpOption(const char* flagName, const char* valStr,
                                     unsigned char minVal, unsigned char maxVal,
-                                    unsigned char defaultVal) {
+                                    bool allowZero, unsigned char defaultVal) {
     if (!valStr || valStr[0] == '\0') {
-        fprintf(stderr,
-                "Error: Missing value for %s (allowed %u-%u). Using default "
-                "(%u).\n",
-                flagName, minVal, maxVal, defaultVal);
+        if (allowZero) {
+            fprintf(stderr,
+                    "Error: Missing value for %s (allowed 0 or %u-%u). Using "
+                    "default (%u).\n",
+                    flagName, minVal, maxVal, defaultVal);
+        } else {
+            fprintf(stderr,
+                    "Error: Missing value for %s (allowed %u-%u). Using "
+                    "default (%u).\n",
+                    flagName, minVal, maxVal, defaultVal);
+        }
         return defaultVal;
     }
 
     errno = 0;
     char* endptr = NULL;
     long long parsed = strtoll(valStr, &endptr, 10);
-    if (errno != 0 || endptr == valStr || *endptr != '\0' ||
-        parsed < (long long)minVal || parsed > (long long)maxVal) {
-        fprintf(stderr,
-                "Error: Invalid value '%s' for %s (allowed %u-%u). Using "
-                "default (%u).\n",
-                valStr, flagName, minVal, maxVal, defaultVal);
+    bool valid = (errno == 0 && endptr != valStr && *endptr == '\0' &&
+                  ((allowZero && parsed == 0) ||
+                   (parsed >= (long long)minVal &&
+                    parsed <= (long long)maxVal)));
+    if (!valid) {
+        if (allowZero) {
+            fprintf(stderr,
+                    "Error: Invalid value '%s' for %s (allowed 0 or %u-%u). "
+                    "Using default (%u).\n",
+                    valStr, flagName, minVal, maxVal, defaultVal);
+        } else {
+            fprintf(stderr,
+                    "Error: Invalid value '%s' for %s (allowed %u-%u). Using "
+                    "default (%u).\n",
+                    valStr, flagName, minVal, maxVal, defaultVal);
+        }
         return defaultVal;
     }
 
@@ -397,7 +418,7 @@ static int runCompression(const char* filePath, unsigned int blockSize,
                           unsigned long long* totalCompBytes,
                           const bzip3Config* config,
                           bzip3StepTiming* stepTiming) {
-    char outPath[1024];
+    char outPath[MAX_PATH_LEN];
     snprintf(outPath, sizeof(outPath), "%s.bz3", filePath);
 
     FILE* inputFile = fopen(filePath, "rb");
@@ -467,7 +488,7 @@ static int runDecompression(const char* filePath,
                             unsigned long long* totalCompBytes,
                             unsigned long long* totalOrigBytes,
                             bzip3StepTiming* stepTiming) {
-    char outPath[1024];
+    char outPath[MAX_PATH_LEN];
     size_t len = strlen(filePath);
     if (len > 4 && strcmp(filePath + len - 4, ".bz3") == 0) {
         size_t baseLen = len - 4;
@@ -624,7 +645,7 @@ int main(int argc, char** argv) {
                 valStr = argv[++i];
             }
             config.lzpSkipBytes =
-                parseLzpOption("-lb", valStr, MIN_SKIP_BYTES, UCHAR_MAX,
+                parseLzpOption("-lb", valStr, MIN_SKIP_BYTES, UCHAR_MAX, false,
                                BZIP3_DEFAULT_LZP_SKIP);
         } else if (strncmp(argv[i], "-ls", 3) == 0) {
             const char* valStr = NULL;
@@ -634,7 +655,8 @@ int main(int argc, char** argv) {
                 valStr = argv[++i];
             }
             config.lzpSeqSize =
-                parseLzpOption("-ls", valStr, 1, 8, BZIP3_DEFAULT_LZP_SEQ);
+                parseLzpOption("-ls", valStr, MIN_SEQUENCE_SIZE,
+                               MAX_SEQUENCE_SIZE, true, BZIP3_DEFAULT_LZP_SEQ);
         } else if (argv[i][0] == '-' && argv[i][1] != '\0') {
             for (int j = 1; argv[i][j] != '\0'; j++) {
                 if (argv[i][j] == 'd') {
@@ -669,7 +691,7 @@ int main(int argc, char** argv) {
     }
 
     // Default block size is 16 MB
-    unsigned int blockSize = 16 * 1024 * 1024;
+    unsigned int blockSize = BZIP3_DEFAULT_BLOCK_SIZE;
 
     if (blockSizeStr) {
         char* endptr;

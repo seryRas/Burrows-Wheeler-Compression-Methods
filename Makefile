@@ -8,6 +8,7 @@ RLE_TEST_TARGET = rle-test
 MTF_TEST_TARGET = mtf-test
 HUFFMAN_TEST_TARGET = huffman-test
 LZP_TEST_TARGET = lzp-test
+ARITHMETIC_TEST_TARGET = arithmetic-test
 BZIP2_TEST_TARGET = bzip2-test
 BZIP3_TEST_TARGET = bzip3-test
 
@@ -22,18 +23,20 @@ RLE_TEST_OBJS = tests/rle-test.o rle.o
 MTF_TEST_OBJS = tests/mtf-test.o mtf.o
 HUFFMAN_TEST_OBJS = tests/huffman-test.o huffmanEncoding.o bitOperators.o
 LZP_TEST_OBJS = tests/lzp-test.o lzp.o
+ARITHMETIC_TEST_OBJS = tests/arithmetic-test.o arithmeticEncoding.o
 BZIP2_TEST_OBJS = tests/bzip2-test.o bzip2-nomain.o BWT.o rle.o mtf.o bitOperators.o huffmanEncoding.o
 BZIP3_TEST_OBJS = tests/bzip3-test.o bzip3-nomain.o BWT.o rle.o lzp.o
 
 ALL_OBJS = bzip2.o bzip3.o BWT.o rle.o mtf.o bitOperators.o huffmanEncoding.o lzp.o \
-           bzip2-nomain.o bzip3-nomain.o \
+           arithmeticEncoding.o bzip2-nomain.o bzip3-nomain.o \
            tests/bwt-test.o tests/rle-test.o tests/mtf-test.o tests/huffman-test.o \
-           tests/lzp-test.o tests/bzip2-test.o tests/bzip3-test.o
+           tests/lzp-test.o tests/arithmetic-test.o tests/bzip2-test.o tests/bzip3-test.o
 ALL_TEST_TARGETS = $(BWT_TEST_TARGET) $(RLE_TEST_TARGET) $(MTF_TEST_TARGET) \
-                   $(HUFFMAN_TEST_TARGET) $(LZP_TEST_TARGET) $(BZIP2_TEST_TARGET) $(BZIP3_TEST_TARGET)
-HEADERS = BWT.h bzip2.h bzip3.h rle.h mtf.h lzp.h errors.h huffmanEncoding.h bitOperators.h
+                   $(HUFFMAN_TEST_TARGET) $(LZP_TEST_TARGET) $(ARITHMETIC_TEST_TARGET) \
+                   $(BZIP2_TEST_TARGET) $(BZIP3_TEST_TARGET)
+HEADERS = BWT.h bzip2.h bzip3.h rle.h mtf.h lzp.h arithmeticEncoding.h errors.h huffmanEncoding.h bitOperators.h
 
-.PHONY: all clean test test-bwt test-rle test-mtf test-huffman test-lzp test-bzip2 test-bzip3
+.PHONY: all clean test test-bwt test-rle test-mtf test-huffman test-lzp test-arithmetic test-bzip2 test-bzip3
 
 all:
 	$(MAKE) $(BZIP2_TARGET)
@@ -68,6 +71,7 @@ test:
 	$(MAKE) test-mtf
 	$(MAKE) test-huffman
 	$(MAKE) test-lzp
+	$(MAKE) test-arithmetic
 	$(MAKE) test-bzip2
 	$(MAKE) test-bzip3
 
@@ -110,6 +114,14 @@ test-lzp: $(LZP_TEST_TARGET)
 $(LZP_TEST_TARGET): $(LZP_TEST_OBJS)
 	$(CC) $(CFLAGS) -o $(LZP_TEST_TARGET) $(LZP_TEST_OBJS)
 	rm -f $(LZP_TEST_OBJS)
+
+test-arithmetic: $(ARITHMETIC_TEST_TARGET)
+	./$(ARITHMETIC_TEST_TARGET)
+	$(MAKE) clean
+
+$(ARITHMETIC_TEST_TARGET): $(ARITHMETIC_TEST_OBJS)
+	$(CC) $(CFLAGS) -o $(ARITHMETIC_TEST_TARGET) $(ARITHMETIC_TEST_OBJS)
+	rm -f $(ARITHMETIC_TEST_OBJS)
 
 test-bzip2: $(BZIP2_TEST_TARGET)
 	./$(BZIP2_TEST_TARGET)
