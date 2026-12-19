@@ -1,7 +1,10 @@
 #ifndef BZIP3_H
 #define BZIP3_H
 
+#include <stdbool.h>
+
 #include "BWT.h"
+#include "arithmeticEncoding.h"
 #include "lzp.h"
 #include "rle.h"
 
@@ -11,7 +14,7 @@
 #define BZIP3_MODEL_CM 0b00001000
 
 #define BZIP3_DEFAULT_LZP_SEQ 4
-#define BZIP3_DEFAULT_LZP_SKIP 40
+#define BZIP3_DEFAULT_LZP_SKIP 20
 #define BZIP3_DEFAULT_BLOCK_SIZE (16 * 1024 * 1024)
 #ifndef MAX_PATH_LEN
 #define MAX_PATH_LEN 1024
@@ -25,34 +28,28 @@ typedef struct {
     unsigned int compressedSize;  // Size of compressed payload
     unsigned char model;          // Bitmask of applied stages (BZIP3_MODEL_*)
     unsigned char lzpSeqSize;     // LZP context sequence size (0 = skipped, 2..8)
+    unsigned char cmRate;         // Context Mixing learning rate (0 = skipped, 1..13)
 } bzip3Header;
 
 typedef struct {
     unsigned char lzpSeqSize;
     unsigned char lzpSkipBytes;
+    unsigned char cmRate;
 } bzip3Config;
 
 typedef struct {
-    double rleTime;
-    double lzpTime;
-    double bwtTime;
-    double cmTime;
-} bzip3StepTiming;
+    bool decompress;
+    bool showHelp;
+    const char* filePath;
+    unsigned int blockSize;
+    bzip3Config config;
+} bzip3CliArgs;
 
-errors bzip3CompressBlockTimed(unsigned char* inputData, unsigned int dataSize,
-                               unsigned char** outputData,
-                               unsigned int* outputSize,
-                               const bzip3Config* config,
-                               bzip3StepTiming* timing);
+errors parseBzip3Cli(int argc, char** argv, bzip3CliArgs* args);
 
 errors bzip3CompressBlock(unsigned char* inputData, unsigned int dataSize,
-                          unsigned char** outputData, unsigned int* outputSize);
-
-errors bzip3DecompressBlockTimed(unsigned char* inputData,
-                                 unsigned int inputSize,
-                                 unsigned char** outputData,
-                                 unsigned int* outputSize,
-                                 bzip3StepTiming* timing);
+                          unsigned char** outputData, unsigned int* outputSize,
+                          const bzip3Config* config);
 
 errors bzip3DecompressBlock(unsigned char* inputData, unsigned int inputSize,
                             unsigned char** outputData,

@@ -64,7 +64,7 @@ static bool roundTrip(const unsigned char* input, unsigned int inputSize,
     unsigned int decSize = 0;
 
     errors e1 = LZPencode((unsigned char*)input, enc, inputSize, &encSize,
-                          seqSize, skipSize);
+                          maxEncSize, seqSize, skipSize);
     if (e1 != success) {
         printf("    LZPencode failed with error %d\n", e1);
         free(enc);
@@ -97,12 +97,15 @@ static bool testConfigErrors(void) {
     unsigned char out[64];
     unsigned int outSize = 0;
 
-    EXPECT(LZPencode(in, out, 32, &outSize, 0, MIN_SKIP_BYTES) == configError);
-    EXPECT(LZPencode(in, out, 32, &outSize, 1, MIN_SKIP_BYTES) == configError);
-    EXPECT(LZPencode(in, out, 32, &outSize, 9, MIN_SKIP_BYTES) == configError);
-    EXPECT(LZPencode(in, out, 32, &outSize, 4, 0) == configError);
-    EXPECT(LZPencode(in, out, 32, &outSize, 4, MIN_SKIP_BYTES - 1) ==
+    EXPECT(LZPencode(in, out, 32, &outSize, sizeof(out), 0, MIN_SKIP_BYTES) ==
            configError);
+    EXPECT(LZPencode(in, out, 32, &outSize, sizeof(out), 1, MIN_SKIP_BYTES) ==
+           configError);
+    EXPECT(LZPencode(in, out, 32, &outSize, sizeof(out), 9, MIN_SKIP_BYTES) ==
+           configError);
+    EXPECT(LZPencode(in, out, 32, &outSize, sizeof(out), 4, 0) == configError);
+    EXPECT(LZPencode(in, out, 32, &outSize, sizeof(out), 4,
+                     MIN_SKIP_BYTES - 1) == configError);
 
     EXPECT(LZPdecode(in, out, 32, &outSize, 0, 32) == configError);
     EXPECT(LZPdecode(in, out, 32, &outSize, 1, 32) == configError);
@@ -348,6 +351,65 @@ static bool testRandomRepeatedPhrases(void) {
     return true;
 }
 
+static bool testCapacityOverflow(void) {
+    unsigned int outSize = 0;
+
+    // 1. Short input (< seqSize) exceeding capacity
+    unsigned char small[] = {'a', 'b', 'c'};
+    unsigned char tinyOut[2];
+    EXPECT(LZPencode(small, tinyOut, 3, &outSize, 2, 4, MIN_SKIP_BYTES) ==
+           resultBigger);
+    EXPECT(outSize == 0);
+
+    // 2. Initial sequenceSize bytes exceeding capacity
+    unsigned char in16[16];
+    for (int i = 0; i < 16; i++) in16[i] = (unsigned char)('a' + i);
+    EXPECT(LZPencode(in16, tinyOut, 16, &outSize, 3, 4, MIN_SKIP_BYTES) ==
+           resultBigger);
+    EXPECT(outSize == 0);
+
+    // 3. Random incompressible data with capacity == inputSize - 1
+    unsigned int n = 4096;
+    unsigned char* rnd = malloc(n);
+    unsigned char* buf = malloc(n);
+    rngState = 7777;
+    for (unsigned int i = 0; i < n; i++) rnd[i] = (unsigned char)rng();
+    EXPECT(LZPencode(rnd, buf, n, &outSize, n - 1, 4, MIN_SKIP_BYTES) ==
+           resultBigger);
+    EXPECT(outSize == 0);
+    free(rnd);
+    free(buf);
+
+    // 4. Exact boundary on compressible input: exactSize succeeds, exactSize-1
+    // returns resultBigger
+    unsigned char phrase[200];
+    for (int i = 0; i < 200; i++) phrase[i] = (unsigned char)('A' + (i % 20));
+    unsigned char outFull[400];
+    unsigned int exactSize = 0;
+    EXPECT(LZPencode(phrase, outFull, sizeof(phrase), &exactSize,
+                     sizeof(outFull), 4, MIN_SKIP_BYTES) == success);
+    EXPECT(exactSize < sizeof(phrase));
+
+    unsigned char* exactBuf = malloc(exactSize);
+    unsigned int checkSize = 0;
+    EXPECT(LZPencode(phrase, exactBuf, sizeof(phrase), &checkSize, exactSize, 4,
+                     MIN_SKIP_BYTES) == success);
+    EXPECT(checkSize == exactSize);
+    EXPECT(LZPencode(phrase, exactBuf, sizeof(phrase), &checkSize,
+                     exactSize - 1, 4, MIN_SKIP_BYTES) == resultBigger);
+    EXPECT(checkSize == 0);
+    free(exactBuf);
+
+    // 5. Overflow right on a 2-byte ESCAPE_BYTE literal
+    unsigned char escIn[] = {'a', 'b', 'c', 'd', ESCAPE_BYTE};
+    unsigned char escOut[5];
+    EXPECT(LZPencode(escIn, escOut, sizeof(escIn), &outSize, 5, 4,
+                     MIN_SKIP_BYTES) == resultBigger);
+    EXPECT(outSize == 0);
+
+    return true;
+}
+
 // ============================================================================
 //  8. Corrupted input handling in LZPdecode
 // ============================================================================
@@ -471,6 +533,8 @@ int main(void) {
         {"All 256 byte values repeated 50x", testAll256SymbolsRepeated},
         {"50 KB random binary data", testRandomBinary},
         {"100 KB random repeated phrases", testRandomRepeatedPhrases},
+        {"Capacity overflow -> resultBigger (exact boundaries)",
+         testCapacityOverflow},
         {"Corrupted input detection in LZPdecode", testCorruptedDecode},
         {"Corpus round-trip: bible.txt", testCorpusBible},
         {"Corpus round-trip: world192.txt", testCorpusWorld192},

@@ -63,6 +63,7 @@ mtf-test
 huffman-test
 lzp-test
 arithmetic-test
+cm-test
 bzip2-test
 bzip3-test
 testdata
@@ -73,4 +74,7 @@ enwik9
 enwik8
 
 BP
+BP.zip
 ideas.txt
+res.txt
+bencmark.sh

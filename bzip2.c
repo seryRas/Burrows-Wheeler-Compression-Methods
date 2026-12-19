@@ -221,27 +221,40 @@ errors bzip2DecompressBlock(unsigned char* inputData, unsigned int inputSize,
 
 #ifndef BZIP2_TEST
 
-#include <stdbool.h>
+#include <stdarg.h>
 
-static int processCompressBlock(unsigned char* inputData, unsigned int dataSize,
-                                FILE* outputFile,
-                                unsigned long long* totalOrig,
-                                unsigned long long* totalComp) {
+static errors cleanupRun(errors status, FILE* inputFile, FILE* outputFile,
+                         void* buffer, const char* errFmt, ...) {
+    if (errFmt) {
+        va_list args;
+        va_start(args, errFmt);
+        vfprintf(stderr, errFmt, args);
+        va_end(args);
+    }
+    free(buffer);
+    if (inputFile) fclose(inputFile);
+    if (outputFile) fclose(outputFile);
+    return status;
+}
+
+static errors processCompressBlock(unsigned char* inputData,
+                                   unsigned int dataSize, FILE* outputFile,
+                                   unsigned long long* totalOrig,
+                                   unsigned long long* totalComp) {
     unsigned char* compressedData = NULL;
     unsigned int compressedSize = 0;
     errors status = bzip2CompressBlock(inputData, dataSize, &compressedData,
                                        &compressedSize);
     if (status != success) {
-        fprintf(stderr, "Compression failed with error: %d\n", status);
-        return status;
+        return cleanupRun(status, NULL, NULL, compressedData,
+                          "Compression failed with error: %d\n", status);
     }
 
     if (compressedSize > 0 && outputFile) {
         size_t written = fwrite(compressedData, 1, compressedSize, outputFile);
         if (written < compressedSize) {
-            fprintf(stderr, "Error writing compressed data to file\n");
-            free(compressedData);
-            return fileErr;
+            return cleanupRun(fileErr, NULL, NULL, compressedData,
+                              "Error writing compressed data to file\n");
         }
     }
 
@@ -252,30 +265,27 @@ static int processCompressBlock(unsigned char* inputData, unsigned int dataSize,
     return success;
 }
 
-static int runCompression(const char* filePath, unsigned int blockSize,
-                          unsigned long long* totalOrigBytes,
-                          unsigned long long* totalCompBytes) {
+static errors runCompression(const char* filePath, unsigned int blockSize,
+                             unsigned long long* totalOrigBytes,
+                             unsigned long long* totalCompBytes) {
     char outPath[MAX_PATH_LEN];
     snprintf(outPath, sizeof(outPath), "%s.bz2", filePath);
 
     FILE* inputFile = fopen(filePath, "rb");
     if (!inputFile) {
-        fprintf(stderr, "Failed to open input file: %s\n", filePath);
-        return fileErr;
+        return cleanupRun(fileErr, NULL, NULL, NULL,
+                          "Failed to open input file: %s\n", filePath);
     }
 
     FILE* outputFile = fopen(outPath, "wb");
     if (!outputFile) {
-        fprintf(stderr, "Failed to create output file: %s\n", outPath);
-        fclose(inputFile);
-        return fileErr;
+        return cleanupRun(fileErr, inputFile, NULL, NULL,
+                          "Failed to create output file: %s\n", outPath);
     }
 
     unsigned char* inputData = malloc(blockSize);
     if (!inputData) {
-        fclose(inputFile);
-        fclose(outputFile);
-        return mallocErr;
+        return cleanupRun(mallocErr, inputFile, outputFile, NULL, NULL);
     }
 
     int blockNum = 1;
@@ -283,28 +293,20 @@ static int runCompression(const char* filePath, unsigned int blockSize,
 
     while ((bytesRead = fread(inputData, 1, blockSize, inputFile)) > 0) {
         unsigned int currentSize = (unsigned int)bytesRead;
-        int status = processCompressBlock(inputData, currentSize, outputFile,
-                                          totalOrigBytes, totalCompBytes);
+        errors status = processCompressBlock(
+            inputData, currentSize, outputFile, totalOrigBytes, totalCompBytes);
         if (status != success) {
-            free(inputData);
-            fclose(inputFile);
-            fclose(outputFile);
-            return status;
+            return cleanupRun(status, inputFile, outputFile, inputData, NULL);
         }
         blockNum++;
     }
 
     if (ferror(inputFile)) {
-        fprintf(stderr, "Error reading from input file\n");
-        free(inputData);
-        fclose(inputFile);
-        fclose(outputFile);
-        return fileErr;
+        return cleanupRun(fileErr, inputFile, outputFile, inputData,
+                          "Error reading from input file\n");
     }
 
-    free(inputData);
-    fclose(inputFile);
-    fclose(outputFile);
+    cleanupRun(success, inputFile, outputFile, inputData, NULL);
 
     if (blockNum == 1) {
         printf("File was empty. No blocks processed.\n");
@@ -320,9 +322,9 @@ static int runCompression(const char* filePath, unsigned int blockSize,
     return success;
 }
 
-static int runDecompression(const char* filePath,
-                            unsigned long long* totalCompBytes,
-                            unsigned long long* totalOrigBytes) {
+static errors runDecompression(const char* filePath,
+                               unsigned long long* totalCompBytes,
+                               unsigned long long* totalOrigBytes) {
     char outPath[MAX_PATH_LEN];
     size_t len = strlen(filePath);
     if (len > 4 && strcmp(filePath + len - 4, ".bz2") == 0) {
@@ -340,15 +342,14 @@ static int runDecompression(const char* filePath,
 
     FILE* inputFile = fopen(filePath, "rb");
     if (!inputFile) {
-        fprintf(stderr, "Failed to open input file: %s\n", filePath);
-        return fileErr;
+        return cleanupRun(fileErr, NULL, NULL, NULL,
+                          "Failed to open input file: %s\n", filePath);
     }
 
     FILE* outputFile = fopen(outPath, "wb");
     if (!outputFile) {
-        fprintf(stderr, "Failed to create output file: %s\n", outPath);
-        fclose(inputFile);
-        return fileErr;
+        return cleanupRun(fileErr, inputFile, NULL, NULL,
+                          "Failed to create output file: %s\n", outPath);
     }
 
     int blockNum = 1;
@@ -360,24 +361,20 @@ static int runDecompression(const char* filePath,
             break;
         }
         if (headerRead < sizeof(bzip2Header)) {
-            fprintf(stderr,
-                    "Error: Truncated header in block %d (read %zu/%zu bytes)\n",
-                    blockNum, headerRead, sizeof(bzip2Header));
-            fclose(inputFile);
-            fclose(outputFile);
-            return corruptedData;
+            return cleanupRun(
+                corruptedData, inputFile, outputFile, NULL,
+                "Error: Truncated header in block %d (read %zu/%zu bytes)\n",
+                blockNum, headerRead, sizeof(bzip2Header));
         }
 
         unsigned int blockSize =
             (unsigned int)sizeof(bzip2Header) + header.compressedSize;
         unsigned char* blockBuffer = malloc(blockSize);
         if (!blockBuffer) {
-            fprintf(stderr,
-                    "Error: Out of memory allocating %u bytes for block %d\n",
-                    blockSize, blockNum);
-            fclose(inputFile);
-            fclose(outputFile);
-            return mallocErr;
+            return cleanupRun(
+                mallocErr, inputFile, outputFile, NULL,
+                "Error: Out of memory allocating %u bytes for block %d\n",
+                blockSize, blockNum);
         }
 
         memcpy(blockBuffer, &header, sizeof(bzip2Header));
@@ -385,41 +382,32 @@ static int runDecompression(const char* filePath,
         size_t payloadRead = fread(blockBuffer + sizeof(bzip2Header), 1,
                                    header.compressedSize, inputFile);
         if (payloadRead < header.compressedSize) {
-            fprintf(stderr,
-                    "Error: Truncated payload in block %d (read %zu/%u bytes)\n",
-                    blockNum, payloadRead, header.compressedSize);
-            free(blockBuffer);
-            fclose(inputFile);
-            fclose(outputFile);
-            return corruptedData;
+            return cleanupRun(
+                corruptedData, inputFile, outputFile, blockBuffer,
+                "Error: Truncated payload in block %d (read %zu/%u bytes)\n",
+                blockNum, payloadRead, header.compressedSize);
         }
 
         unsigned char* decompressedData = NULL;
         unsigned int decompressedSize = 0;
-        errors status = bzip2DecompressBlock(blockBuffer, blockSize,
-                                             &decompressedData,
-                                             &decompressedSize);
+        errors status = bzip2DecompressBlock(
+            blockBuffer, blockSize, &decompressedData, &decompressedSize);
         free(blockBuffer);
 
         if (status != success) {
-            fprintf(stderr, "Decompression of block %d failed with error: %d\n",
-                    blockNum, status);
-            fclose(inputFile);
-            fclose(outputFile);
-            return status;
+            return cleanupRun(
+                status, inputFile, outputFile, decompressedData,
+                "Decompression of block %d failed with error: %d\n", blockNum,
+                status);
         }
 
         if (decompressedSize > 0) {
             size_t written =
                 fwrite(decompressedData, 1, decompressedSize, outputFile);
             if (written < decompressedSize) {
-                fprintf(stderr,
-                        "Error writing decompressed data for block %d\n",
-                        blockNum);
-                free(decompressedData);
-                fclose(inputFile);
-                fclose(outputFile);
-                return fileErr;
+                return cleanupRun(
+                    fileErr, inputFile, outputFile, decompressedData,
+                    "Error writing decompressed data for block %d\n", blockNum);
             }
         }
 
@@ -431,14 +419,11 @@ static int runDecompression(const char* filePath,
     }
 
     if (ferror(inputFile)) {
-        fprintf(stderr, "Error reading from input file\n");
-        fclose(inputFile);
-        fclose(outputFile);
-        return fileErr;
+        return cleanupRun(fileErr, inputFile, outputFile, NULL,
+                          "Error reading from input file\n");
     }
 
-    fclose(inputFile);
-    fclose(outputFile);
+    cleanupRun(success, inputFile, outputFile, NULL, NULL);
 
     if (blockNum == 1) {
         printf("File was empty. No blocks decompressed.\n");
@@ -451,89 +436,20 @@ static int runDecompression(const char* filePath,
 }
 
 int main(int argc, char** argv) {
-    bool decompress = false;
-    const char* filePath = NULL;
-    const char* blockSizeStr = NULL;
-
-    for (int i = 1; i < argc; i++) {
-        if (argv[i][0] == '-' && argv[i][1] != '\0') {
-            for (int j = 1; argv[i][j] != '\0'; j++) {
-                if (argv[i][j] == 'd') {
-                    decompress = true;
-                } else if (argv[i][j] == 'h') {
-                    fprintf(stderr,
-                            "Usage: %s [-d] <file_path> [block_size_kb]\n",
-                            argv[0]);
-                    fprintf(stderr, "  -d : Decompress file\n");
-                    return success;
-                } else {
-                    fprintf(stderr, "Unknown option: -%c\n", argv[i][j]);
-                    fprintf(stderr,
-                            "Usage: %s [-d] <file_path> [block_size_kb]\n",
-                            argv[0]);
-                    return configError;
-                }
-            }
-        } else {
-            if (!filePath) {
-                filePath = argv[i];
-            } else if (!blockSizeStr) {
-                blockSizeStr = argv[i];
-            } else {
-                fprintf(stderr, "Unexpected extra argument: %s\n", argv[i]);
-                fprintf(stderr,
-                        "Usage: %s [-d] <file_path> [block_size_kb]\n",
-                        argv[0]);
-                return configError;
-            }
-        }
-    }
-
-    if (!filePath) {
-        fprintf(stderr, "Usage: %s [-d] <file_path> [block_size_kb]\n",
-                argv[0]);
-        fprintf(stderr, "  -d : Decompress file\n");
-        return configError;
-    }
-
-    // Default block size is 900KB
-    unsigned int blockSize = BZIP2_DEFAULT_BLOCK_SIZE;
-
-    if (blockSizeStr) {
-        char* endptr;
-        long long kb = strtoll(blockSizeStr, &endptr, 10);
-
-        if (endptr == blockSizeStr || *endptr != '\0') {
-            fprintf(stderr, "Invalid block size. Must be a valid number.\n");
-            return configError;
-        }
-
-        if (kb <= 0) {
-            fprintf(stderr, "Invalid block size. Must be > 0.\n");
-            return configError;
-        }
-
-        if (kb > (long long)(UINT_MAX / 1024)) {
-            fprintf(stderr, "Block size too large. Maximum is %u KB.\n",
-                    UINT_MAX / 1024);
-            return sizeTooBig;
-        }
-
-        blockSize = (unsigned int)(kb * 1024);
-    }
+    bzip2CliArgs args;
+    errors parseStatus = parseBzip2Cli(argc, argv, &args);
+    if (parseStatus != success) return parseStatus;
+    if (args.showHelp) return success;
 
     unsigned long long totalOrigBytes = 0;
     unsigned long long totalCompBytes = 0;
-    int status;
 
-    if (decompress) {
-        status = runDecompression(filePath, &totalCompBytes, &totalOrigBytes);
-    } else {
-        status = runCompression(filePath, blockSize, &totalOrigBytes,
-                                &totalCompBytes);
+    if (args.decompress) {
+        return runDecompression(args.filePath, &totalCompBytes,
+                                &totalOrigBytes);
     }
-
-    return status;
+    return runCompression(args.filePath, args.blockSize, &totalOrigBytes,
+                          &totalCompBytes);
 }
 
 #endif

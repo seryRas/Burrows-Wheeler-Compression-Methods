@@ -1,6 +1,8 @@
 #ifndef BZIP2_H
 #define BZIP2_H
 
+#include <stdbool.h>
+
 #include "BWT.h"
 #include "rle.h"
 #include "mtf.h"
@@ -20,6 +22,15 @@ typedef struct {
     unsigned int compressedSize;              // Size of Huffman payload
     unsigned char inUseMap[IN_USE_MAP_SIZE];  // alphabet thats used in data
 } bzip2Header;
+
+typedef struct {
+    bool decompress;
+    bool showHelp;
+    const char* filePath;
+    unsigned int blockSize;
+} bzip2CliArgs;
+
+errors parseBzip2Cli(int argc, char** argv, bzip2CliArgs* args);
 
 errors bzip2CompressBlock(unsigned char* inputData, unsigned int dataSize,
                           unsigned char** outputData, unsigned int* outputSize);

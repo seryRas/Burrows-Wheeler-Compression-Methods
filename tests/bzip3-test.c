@@ -7,7 +7,8 @@ static bool bzip3RoundTrip(const unsigned char* input, unsigned int n,
                            unsigned char* modelOut) {
     unsigned char* comp = NULL;
     unsigned int compN = 0;
-    errors st = bzip3CompressBlock((unsigned char*)input, n, &comp, &compN);
+    errors st =
+        bzip3CompressBlock((unsigned char*)input, n, &comp, &compN, NULL);
     if (st != success) {
         printf("    bzip3CompressBlock failed with error %d\n", st);
         free(comp);
@@ -52,17 +53,17 @@ static bool testEmptyInput(void) {
 
 static bool testSingleByte(void) {
     unsigned char d = 'A';
-    unsigned char model = 0;
+    unsigned char model = 0xFF;
     EXPECT(bzip3RoundTrip(&d, 1, &model));
-    EXPECT(model == BZIP3_MODEL_BWT);
+    EXPECT(model == 0);
     return true;
 }
 
 static bool testTwoBytes(void) {
     unsigned char d[] = {'A', 'B'};
-    unsigned char model = 0;
+    unsigned char model = 0xFF;
     EXPECT(bzip3RoundTrip(d, 2, &model));
-    EXPECT(model == BZIP3_MODEL_BWT);
+    EXPECT(model == 0);
     return true;
 }
 
@@ -84,21 +85,44 @@ static bool testSizes1To64(void) {
     return true;
 }
 
-// Case 1: Only BWT (random data -> neither RLE nor LZP shrinks)
-static bool testModelBwtOnly(void) {
+// Case 1: Raw stored block (incompressible random data -> neither RLE, LZP,
+// nor CM shrinks)
+static bool testModelRawStored(void) {
     unsigned int n = 50000;
     unsigned char* d = malloc(n);
     rngState = 777;
     fillRandom(d, n);
+    unsigned char model = 0xFF;
+    bool ok = bzip3RoundTrip(d, n, &model);
+    free(d);
+    EXPECT(ok);
+    EXPECT(model == 0);
+    return true;
+}
+
+// Case 2: BWT + CM (small alphabet without runs or long repeats -> RLE and LZP
+// skipped, BWT + CM shrinks)
+static bool testModelBwtCm(void) {
+    unsigned int n = 10000;
+    unsigned char* d = malloc(n);
+    rngState = 12345;
+    unsigned char prev = 0;
+    for (unsigned int i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)('a' + (rng() % 4));
+        if (c == prev) c = (unsigned char)('a' + ((c - 'a' + 1) % 4));
+        d[i] = c;
+        prev = c;
+    }
     unsigned char model = 0;
     bool ok = bzip3RoundTrip(d, n, &model);
     free(d);
     EXPECT(ok);
-    EXPECT(model == BZIP3_MODEL_BWT);
+    EXPECT(model == (BZIP3_MODEL_BWT | BZIP3_MODEL_CM));
     return true;
 }
 
-// Case 2: RLE + BWT (long single-byte run -> RLE shrinks heavily, LZP does not)
+// Case 3: RLE + BWT (tiny RLE-shrunk block -> RLE shrinks to 5 bytes, CM
+// overhead > 5 bytes so CM is skipped)
 static bool testModelRleBwt(void) {
     unsigned int n = 200;
     unsigned char* d = makeRun('Z', n);
@@ -110,9 +134,34 @@ static bool testModelRleBwt(void) {
     return true;
 }
 
-// Case 3: LZP + BWT (repeated long phrases with no 4-byte runs -> RLE skipped,
-// LZP shrinks)
-static bool testModelLzpBwt(void) {
+// Case 4: RLE + BWT + CM (random runs without long repeats -> RLE shrinks, LZP
+// skipped, BWT + CM shrinks further)
+static bool testModelRleBwtCm(void) {
+    unsigned int n = 16000;
+    unsigned char* d = malloc(n);
+    rngState = 2468;
+    unsigned int i = 0;
+    unsigned char prev = 0;
+    while (i < n) {
+        unsigned char c = (unsigned char)('A' + (rng() % 8));
+        if (c == prev) c = (unsigned char)('A' + ((c - 'A' + 1) % 8));
+        unsigned int runLen = 6 + (rng() % 7);
+        if (i + runLen > n) runLen = n - i;
+        memset(d + i, c, runLen);
+        i += runLen;
+        prev = c;
+    }
+    unsigned char model = 0;
+    bool ok = bzip3RoundTrip(d, n, &model);
+    free(d);
+    EXPECT(ok);
+    EXPECT(model == (BZIP3_MODEL_RLE | BZIP3_MODEL_BWT | BZIP3_MODEL_CM));
+    return true;
+}
+
+// Case 5: LZP + BWT + CM (repeated long phrases with no 4-byte runs -> RLE
+// skipped, LZP + BWT + CM shrink)
+static bool testModelLzpBwtCm(void) {
     const char* phrase =
         "The quick brown fox jumps over the lazy dog 0123456789! "
         "Pack my box with five dozen liquor jugs. ";
@@ -127,15 +176,15 @@ static bool testModelLzpBwt(void) {
     bool ok = bzip3RoundTrip(d, n, &model);
     free(d);
     EXPECT(ok);
-    EXPECT(model == (BZIP3_MODEL_LZP | BZIP3_MODEL_BWT));
+    EXPECT(model == (BZIP3_MODEL_LZP | BZIP3_MODEL_BWT | BZIP3_MODEL_CM));
     return true;
 }
 
-// Case 4: RLE + LZP + BWT (repeated blocks containing long runs -> both RLE and
-// LZP shrink)
-static bool testModelRleLzpBwt(void) {
-    // Build a 120-byte pattern with runs of length 10 + distinct text, repeated
-    // 50 times so RLE shrinks the runs and LZP shrinks the repeated patterns.
+// Case 6: RLE + LZP + BWT + CM (repeated blocks containing long runs -> all
+// four stages shrink)
+static bool testModelRleLzpBwtCm(void) {
+    // Build a 120-byte pattern with runs of length 12 + distinct text, repeated
+    // 50 times so RLE, LZP, BWT and CM all apply.
     unsigned char pattern[128];
     unsigned int pLen = 0;
     for (int i = 0; i < 12; i++) pattern[pLen++] = 'A';
@@ -158,7 +207,8 @@ static bool testModelRleLzpBwt(void) {
     bool ok = bzip3RoundTrip(d, n, &model);
     free(d);
     EXPECT(ok);
-    EXPECT(model == (BZIP3_MODEL_RLE | BZIP3_MODEL_LZP | BZIP3_MODEL_BWT));
+    EXPECT(model == (BZIP3_MODEL_RLE | BZIP3_MODEL_LZP | BZIP3_MODEL_BWT |
+                     BZIP3_MODEL_CM));
     return true;
 }
 
@@ -236,7 +286,7 @@ static bool testTruncatedPayload(void) {
     unsigned char* comp = NULL;
     unsigned int compN = 0;
     EXPECT(bzip3CompressBlock((unsigned char*)s, (unsigned int)strlen(s), &comp,
-                              &compN) == success);
+                              &compN, NULL) == success);
     unsigned char* dec = NULL;
     unsigned int decN = 0;
     errors st = bzip3DecompressBlock(comp, compN - 1, &dec, &decN);
@@ -251,11 +301,11 @@ static bool testCorruptedModelFlags(void) {
     unsigned char* comp = NULL;
     unsigned int compN = 0;
     EXPECT(bzip3CompressBlock((unsigned char*)s, (unsigned int)strlen(s), &comp,
-                              &compN) == success);
+                              &compN, NULL) == success);
 
     bzip3Header hdr;
     memcpy(&hdr, comp, sizeof(bzip3Header));
-    hdr.model |= BZIP3_MODEL_CM;
+    hdr.model |= 0x10;  // unsupported model flag bit
     memcpy(comp, &hdr, sizeof(bzip3Header));
 
     unsigned char* dec = NULL;
@@ -268,14 +318,20 @@ static bool testCorruptedModelFlags(void) {
 }
 
 static bool testCorruptedBwtIndex(void) {
-    const char* s = "some block payload for bwt index corruption testing";
+    const char* phrase = "some block payload for bwt index corruption testing ";
+    unsigned int pLen = (unsigned int)strlen(phrase);
+    unsigned int n = pLen * 10;
+    unsigned char* d = malloc(n);
+    for (unsigned int i = 0; i < 10; i++) memcpy(d + i * pLen, phrase, pLen);
+
     unsigned char* comp = NULL;
     unsigned int compN = 0;
-    EXPECT(bzip3CompressBlock((unsigned char*)s, (unsigned int)strlen(s), &comp,
-                              &compN) == success);
+    EXPECT(bzip3CompressBlock(d, n, &comp, &compN, NULL) == success);
+    free(d);
 
     bzip3Header hdr;
     memcpy(&hdr, comp, sizeof(bzip3Header));
+    EXPECT((hdr.model & BZIP3_MODEL_BWT) != 0);
     hdr.bwtIndex = 0;  // invalid (valid range is 1..lzpSize)
     memcpy(comp, &hdr, sizeof(bzip3Header));
 
@@ -285,6 +341,40 @@ static bool testCorruptedBwtIndex(void) {
     free(comp);
     EXPECT(st == corruptedData);
     EXPECT(dec == NULL && decN == 0);
+    return true;
+}
+
+static bool testCorruptedCmRate(void) {
+    const char* phrase = "Repeated phrase for testing CM learning rate header! ";
+    unsigned int pLen = (unsigned int)strlen(phrase);
+    unsigned int n = pLen * 20;
+    unsigned char* d = malloc(n);
+    for (unsigned int i = 0; i < 20; i++) memcpy(d + i * pLen, phrase, pLen);
+
+    unsigned char* comp = NULL;
+    unsigned int compN = 0;
+    EXPECT(bzip3CompressBlock(d, n, &comp, &compN, NULL) == success);
+    free(d);
+
+    bzip3Header hdr;
+    memcpy(&hdr, comp, sizeof(bzip3Header));
+    EXPECT((hdr.model & BZIP3_MODEL_CM) != 0);
+
+    unsigned char badRates[] = {0, CM_MAX_RATE + 1};
+    for (int i = 0; i < 2; i++) {
+        hdr.cmRate = badRates[i];
+        memcpy(comp, &hdr, sizeof(bzip3Header));
+        unsigned char* dec = NULL;
+        unsigned int decN = 0;
+        errors st = bzip3DecompressBlock(comp, compN, &dec, &decN);
+        if (st != corruptedData || dec != NULL || decN != 0) {
+            free(dec);
+            free(comp);
+            return false;
+        }
+    }
+
+    free(comp);
     return true;
 }
 
@@ -298,7 +388,7 @@ static bool testCorruptedLzpSeqSize(void) {
 
     unsigned char* comp = NULL;
     unsigned int compN = 0;
-    EXPECT(bzip3CompressBlock(d, n, &comp, &compN) == success);
+    EXPECT(bzip3CompressBlock(d, n, &comp, &compN, NULL) == success);
     free(d);
 
     bzip3Header hdr;
@@ -313,39 +403,6 @@ static bool testCorruptedLzpSeqSize(void) {
     free(comp);
     EXPECT(st == corruptedData);
     EXPECT(dec == NULL && decN == 0);
-    return true;
-}
-
-static bool testTimingFieldsPopulated(void) {
-    const char* phrase =
-        "AAAAAAAAAAAA timing test phrase with both runs and repeats! ";
-    unsigned int pLen = (unsigned int)strlen(phrase);
-    unsigned int n = pLen * 200;
-    unsigned char* d = malloc(n);
-    for (unsigned int i = 0; i < 200; i++) memcpy(d + i * pLen, phrase, pLen);
-
-    bzip3StepTiming compTime = {0};
-    bzip3StepTiming decTime = {0};
-    unsigned char* comp = NULL;
-    unsigned int compN = 0;
-    EXPECT(bzip3CompressBlockTimed(d, n, &comp, &compN, NULL, &compTime) ==
-           success);
-    EXPECT(compTime.rleTime > 0.0);
-    EXPECT(compTime.lzpTime > 0.0);
-    EXPECT(compTime.bwtTime > 0.0);
-
-    unsigned char* dec = NULL;
-    unsigned int decN = 0;
-    EXPECT(bzip3DecompressBlockTimed(comp, compN, &dec, &decN, &decTime) ==
-           success);
-    EXPECT(decTime.bwtTime > 0.0);
-    EXPECT(decTime.lzpTime > 0.0);
-    EXPECT(decTime.rleTime > 0.0);
-    EXPECT(bytesMatch(dec, decN, d, n));
-
-    free(comp);
-    free(dec);
-    free(d);
     return true;
 }
 
@@ -364,11 +421,11 @@ static bool testCustomLzpConfig(void) {
             bzip3Config cfg = {
                 .lzpSeqSize = seqs[s],
                 .lzpSkipBytes = skips[k],
+                .cmRate = CM_DEFAULT_RATE,
             };
             unsigned char* comp = NULL;
             unsigned int compN = 0;
-            if (bzip3CompressBlockTimed(d, n, &comp, &compN, &cfg, NULL) !=
-                success) {
+            if (bzip3CompressBlock(d, n, &comp, &compN, &cfg) != success) {
                 free(comp);
                 free(d);
                 return false;
@@ -405,17 +462,18 @@ static bool testLzpDisabledWithSeqZero(void) {
     unsigned char* d = malloc(n);
     for (unsigned int i = 0; i < 40; i++) memcpy(d + i * pLen, phrase, pLen);
 
-    bzip3Config cfg = {.lzpSeqSize = 0, .lzpSkipBytes = BZIP3_DEFAULT_LZP_SKIP};
-    bzip3StepTiming timing = {0};
+    bzip3Config cfg = {
+        .lzpSeqSize = 0,
+        .lzpSkipBytes = BZIP3_DEFAULT_LZP_SKIP,
+        .cmRate = CM_DEFAULT_RATE,
+    };
     unsigned char* comp = NULL;
     unsigned int compN = 0;
-    EXPECT(bzip3CompressBlockTimed(d, n, &comp, &compN, &cfg, &timing) ==
-           success);
+    EXPECT(bzip3CompressBlock(d, n, &comp, &compN, &cfg) == success);
 
     bzip3Header hdr;
     memcpy(&hdr, comp, sizeof(bzip3Header));
     EXPECT((hdr.model & BZIP3_MODEL_LZP) == 0);
-    EXPECT(timing.lzpTime == 0.0);
 
     unsigned char* dec = NULL;
     unsigned int decN = 0;
@@ -427,21 +485,77 @@ static bool testLzpDisabledWithSeqZero(void) {
     return ok;
 }
 
-static bool testInvalidLzpConfig(void) {
+static bool testCustomCmRateConfig(void) {
+    // Use enough data so even the slowest learning rate (CM_MAX_RATE = 13)
+    // adapts and shrinks the block via CM.
+    unsigned int n = 16384;
+    unsigned char* d = malloc(n);
+    rngState = 54321;
+    for (unsigned int i = 0; i < n; i++) {
+        d[i] = (unsigned char)('a' + (rng() % 4));
+    }
+
+    for (unsigned char rate = CM_MIN_RATE; rate <= CM_MAX_RATE; rate++) {
+        bzip3Config cfg = {
+            .lzpSeqSize = BZIP3_DEFAULT_LZP_SEQ,
+            .lzpSkipBytes = BZIP3_DEFAULT_LZP_SKIP,
+            .cmRate = rate,
+        };
+        unsigned char* comp = NULL;
+        unsigned int compN = 0;
+        if (bzip3CompressBlock(d, n, &comp, &compN, &cfg) != success) {
+            printf("    compress failed at rate %u\n", rate);
+            free(comp);
+            free(d);
+            return false;
+        }
+        bzip3Header hdr;
+        memcpy(&hdr, comp, sizeof(bzip3Header));
+        if (!(hdr.model & BZIP3_MODEL_CM) || hdr.cmRate != rate) {
+            printf("    rate %u: model=0x%02X cmRate=%u\n", rate, hdr.model,
+                   hdr.cmRate);
+            free(comp);
+            free(d);
+            return false;
+        }
+        unsigned char* dec = NULL;
+        unsigned int decN = 0;
+        errors st = bzip3DecompressBlock(comp, compN, &dec, &decN);
+        free(comp);
+        if (st != success || !bytesMatch(dec, decN, d, n)) {
+            printf("    decompress mismatch at rate %u\n", rate);
+            free(dec);
+            free(d);
+            return false;
+        }
+        free(dec);
+    }
+
+    free(d);
+    return true;
+}
+
+static bool testInvalidConfig(void) {
     unsigned char d[] = "hello world";
     unsigned char* comp = NULL;
     unsigned int compN = 0;
 
-    bzip3Config bad1 = {.lzpSeqSize = 1, .lzpSkipBytes = 40};
-    bzip3Config bad2 = {.lzpSeqSize = 9, .lzpSkipBytes = 40};
-    bzip3Config bad3 = {.lzpSeqSize = 4, .lzpSkipBytes = MIN_SKIP_BYTES - 1};
+    bzip3Config bad1 = {
+        .lzpSeqSize = 1, .lzpSkipBytes = 40, .cmRate = CM_DEFAULT_RATE};
+    bzip3Config bad2 = {
+        .lzpSeqSize = 9, .lzpSkipBytes = 40, .cmRate = CM_DEFAULT_RATE};
+    bzip3Config bad3 = {.lzpSeqSize = 4,
+                        .lzpSkipBytes = MIN_SKIP_BYTES - 1,
+                        .cmRate = CM_DEFAULT_RATE};
+    bzip3Config bad4 = {.lzpSeqSize = 4, .lzpSkipBytes = 40, .cmRate = 0};
+    bzip3Config bad5 = {
+        .lzpSeqSize = 4, .lzpSkipBytes = 40, .cmRate = CM_MAX_RATE + 1};
 
-    EXPECT(bzip3CompressBlockTimed(d, 11, &comp, &compN, &bad1, NULL) ==
-           configError);
-    EXPECT(bzip3CompressBlockTimed(d, 11, &comp, &compN, &bad2, NULL) ==
-           configError);
-    EXPECT(bzip3CompressBlockTimed(d, 11, &comp, &compN, &bad3, NULL) ==
-           configError);
+    EXPECT(bzip3CompressBlock(d, 11, &comp, &compN, &bad1) == configError);
+    EXPECT(bzip3CompressBlock(d, 11, &comp, &compN, &bad2) == configError);
+    EXPECT(bzip3CompressBlock(d, 11, &comp, &compN, &bad3) == configError);
+    EXPECT(bzip3CompressBlock(d, 11, &comp, &compN, &bad4) == configError);
+    EXPECT(bzip3CompressBlock(d, 11, &comp, &compN, &bad5) == configError);
     return true;
 }
 
@@ -452,10 +566,12 @@ int main(void) {
         {"Bzip3 block: two bytes", testTwoBytes},
         {"Bzip3 block: banana", testBanana},
         {"Bzip3 block: sizes 1..64", testSizes1To64},
-        {"Bzip3 model: BWT only (random data)", testModelBwtOnly},
-        {"Bzip3 model: RLE + BWT", testModelRleBwt},
-        {"Bzip3 model: LZP + BWT", testModelLzpBwt},
-        {"Bzip3 model: RLE + LZP + BWT", testModelRleLzpBwt},
+        {"Bzip3 model: raw stored (random data)", testModelRawStored},
+        {"Bzip3 model: BWT + CM", testModelBwtCm},
+        {"Bzip3 model: RLE + BWT (tiny block)", testModelRleBwt},
+        {"Bzip3 model: RLE + BWT + CM", testModelRleBwtCm},
+        {"Bzip3 model: LZP + BWT + CM", testModelLzpBwtCm},
+        {"Bzip3 model: RLE + LZP + BWT + CM", testModelRleLzpBwtCm},
         {"Bzip3 block: all ESCAPE_BYTE (0x0B)", testAllEscapeBytes},
         {"Bzip3 block: ESCAPE_BYTE inside repeated phrases",
          testEscapeBytesInPhrases},
@@ -471,15 +587,17 @@ int main(void) {
          testCorruptedModelFlags},
         {"Bzip3 decompress: invalid bwtIndex -> corrupted",
          testCorruptedBwtIndex},
+        {"Bzip3 decompress: invalid cmRate -> corrupted",
+         testCorruptedCmRate},
         {"Bzip3 decompress: invalid lzpSeqSize -> corrupted",
          testCorruptedLzpSeqSize},
-        {"Bzip3 timed: step timings populated on RLE+LZP+BWT",
-         testTimingFieldsPopulated},
         {"Bzip3 config: custom LZP seqSize & skipBytes round-trip",
          testCustomLzpConfig},
         {"Bzip3 config: seqSize == 0 skips LZP", testLzpDisabledWithSeqZero},
-        {"Bzip3 config: invalid LZP config -> configError",
-         testInvalidLzpConfig},
+        {"Bzip3 config: custom CM learning rate (1..13) stored in header",
+         testCustomCmRateConfig},
+        {"Bzip3 config: invalid LZP/CM config -> configError",
+         testInvalidConfig},
     };
 
     return runTests(tests, sizeof(tests) / sizeof(tests[0]));
