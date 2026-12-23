@@ -1,6 +1,7 @@
 #include "huffmanEncoding.h"
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <string.h>
 
 #include "bitOperators.c"
@@ -42,11 +43,11 @@ static inline void combineNodes(unsigned short* heapArray,
 }
 
 static inline void getInitialCodes(unsigned short* codesArray,
-                                   unsigned char* depthCounts) {
+                                   unsigned short* depthCounts) {
     unsigned short currentCode = 0;
     for (int i = 1; i <= MAX_DEPTH; i++) {
         codesArray[i] = currentCode;
-        currentCode = (currentCode + depthCounts[i]) << 1;
+        currentCode = (unsigned short)((currentCode + depthCounts[i]) << 1);
     }
 }
 
@@ -66,9 +67,10 @@ static inline unsigned short getDepth(HuffmanNode* tree, unsigned short nodeIdx,
 errors huffmanEncode(unsigned int* frequencyMap, unsigned char* input,
                      unsigned char** output, unsigned int inputSize,
                      unsigned int* outputSize) {
+    *output = NULL;
+    *outputSize = 0;
+
     if (inputSize == 0) {
-        *output = NULL;
-        *outputSize = 0;
         return success;
     }
 
@@ -76,6 +78,10 @@ errors huffmanEncode(unsigned int* frequencyMap, unsigned char* input,
     if (!frequencyMap) {
         for (unsigned int i = 0; i < inputSize; i++) localFreq[input[i]]++;
         frequencyMap = localFreq;
+    } else {
+        uint64_t totalFreq = 0;
+        for (int i = 0; i < ALPHABET_SIZE; i++) totalFreq += frequencyMap[i];
+        if (totalFreq != inputSize) return configError;
     }
 
     unsigned int workingFreq[ALPHABET_SIZE];
@@ -85,7 +91,7 @@ errors huffmanEncode(unsigned int* frequencyMap, unsigned char* input,
     unsigned short treeIdx = ALPHABET_SIZE;
     unsigned short heapArr[ALPHABET_SIZE] = {0};
     unsigned short heapSize = 0;
-    unsigned char depthCounts[MAX_DEPTH + 1] = {0};
+    unsigned short depthCounts[MAX_DEPTH + 1] = {0};
     HuffmanMapping map[ALPHABET_SIZE] = {0};
 
     bool tooDeep;
@@ -103,8 +109,14 @@ errors huffmanEncode(unsigned int* frequencyMap, unsigned char* input,
             }
         }
 
+        if (heapSize == 0) return configError;
+
         if (heapSize == 1) {
-            unsigned int outSize = BITS_TO_BYTES(inputSize) + HUFFMAN_HEADER;
+            uint64_t payloadBytes =
+                ((uint64_t)inputSize + (CHAR_BIT - 1u)) / CHAR_BIT;
+            if (payloadBytes > UINT_MAX - HUFFMAN_HEADER) return sizeTooBig;
+            unsigned int outSize =
+                (unsigned int)payloadBytes + HUFFMAN_HEADER;
             *output = calloc(outSize, sizeof(unsigned char));
             if (!(*output)) return mallocErr;
             (*output)[heapArr[0]] = 1;
@@ -141,13 +153,15 @@ errors huffmanEncode(unsigned int* frequencyMap, unsigned char* input,
     getInitialCodes(nextCode, depthCounts);
     mapCodes(map, nextCode);
 
-    unsigned int payloadBits = 0;
+    uint64_t payloadBits = 0;
     for (int i = 0; i < ALPHABET_SIZE; i++)
-        payloadBits += frequencyMap[i] * map[i].length;
+        payloadBits += (uint64_t)frequencyMap[i] * map[i].length;
 
-    unsigned int payloadBytes = BITS_TO_BYTES(payloadBits);
+    uint64_t payloadBytes64 = (payloadBits + (CHAR_BIT - 1u)) / CHAR_BIT;
+    if (payloadBytes64 > UINT_MAX - HUFFMAN_HEADER) return sizeTooBig;
 
-    *output = malloc(sizeof(unsigned char) * payloadBytes + HUFFMAN_HEADER);
+    unsigned int allocSize = (unsigned int)payloadBytes64 + HUFFMAN_HEADER;
+    *output = malloc(allocSize);
     if (!(*output)) return mallocErr;
 
     writerData writerInfo = {0};
@@ -156,11 +170,25 @@ errors huffmanEncode(unsigned int* frequencyMap, unsigned char* input,
     }
 
     for (unsigned int i = 0; i < inputSize; i++) {
-        writeData(map[input[i]].length, map[input[i]].code, *output,
-                  &writerInfo);
+        unsigned char len = map[input[i]].length;
+        if (len == 0 ||
+            writerInfo.outputIdx + ((writerInfo.bitAmount + len) / CHAR_BIT) >
+                allocSize) {
+            free(*output);
+            *output = NULL;
+            *outputSize = 0;
+            return configError;
+        }
+        writeData(len, map[input[i]].code, *output, &writerInfo);
     }
 
     if (writerInfo.bitAmount > 0) {
+        if (writerInfo.outputIdx >= allocSize) {
+            free(*output);
+            *output = NULL;
+            *outputSize = 0;
+            return configError;
+        }
         (*output)[writerInfo.outputIdx++] =
             (unsigned char)(writerInfo.leftoverBits >> TOP_BYTE_SHIFT);
     }
@@ -172,16 +200,17 @@ errors huffmanEncode(unsigned int* frequencyMap, unsigned char* input,
 errors huffmanDecode(unsigned char* input, unsigned int inputSize,
                      unsigned char** output, unsigned int* outputSize,
                      unsigned int expectedOutputSize) {
+    *output = NULL;
+    *outputSize = 0;
+
     if (expectedOutputSize == 0) {
-        *output = NULL;
-        *outputSize = 0;
         return success;
     }
 
     if (inputSize < HUFFMAN_HEADER) return corruptedData;
 
     unsigned char* lengths = input;
-    unsigned char depthCounts[MAX_DEPTH + 1] = {0};
+    unsigned short depthCounts[MAX_DEPTH + 1] = {0};
     int activeSymbols = 0;
     int singleSymbol = -1;
 
@@ -196,14 +225,28 @@ errors huffmanDecode(unsigned char* input, unsigned int inputSize,
 
     if (activeSymbols == 0) return corruptedData;
 
-    *output = malloc(expectedOutputSize);
-    if (!(*output)) return mallocErr;
-
     if (activeSymbols == 1) {
+        uint64_t expectedPayload =
+            ((uint64_t)expectedOutputSize + (CHAR_BIT - 1u)) / CHAR_BIT;
+        if (lengths[singleSymbol] != 1 ||
+            (uint64_t)(inputSize - HUFFMAN_HEADER) < expectedPayload) {
+            return corruptedData;
+        }
+        *output = malloc(expectedOutputSize);
+        if (!(*output)) return mallocErr;
         memset(*output, (unsigned char)singleSymbol, expectedOutputSize);
         *outputSize = expectedOutputSize;
         return success;
     }
+
+    unsigned int kraftSum = 0;
+    for (int d = 1; d <= MAX_DEPTH; d++) {
+        kraftSum += (unsigned int)depthCounts[d] << (MAX_DEPTH - d);
+    }
+    if (kraftSum != DECODE_TABLE_SIZE) return corruptedData;
+
+    *output = malloc(expectedOutputSize);
+    if (!(*output)) return mallocErr;
 
     unsigned short nextCode[MAX_DEPTH + 1] = {0};
     getInitialCodes(nextCode, depthCounts);
@@ -229,7 +272,9 @@ errors huffmanDecode(unsigned char* input, unsigned int inputSize,
     for (unsigned int outIdx = 0; outIdx < expectedOutputSize; outIdx++) {
         unsigned short peeked = readerGetBits(MAX_DEPTH, &reader, bitstream);
         DecodeEntry entry = decodeTable[peeked];
-        if (entry.length == 0) {
+        if (entry.length == 0 ||
+            reader.bitAmount <
+                (unsigned int)reader.zeroPadBits + entry.length) {
             free(*output);
             *output = NULL;
             *outputSize = 0;

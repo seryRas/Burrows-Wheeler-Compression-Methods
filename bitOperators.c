@@ -18,6 +18,7 @@ typedef struct {
 typedef struct {
     unsigned int incomingBits;
     unsigned char bitAmount;
+    unsigned char zeroPadBits;
     size_t inputIdx;
     size_t inputSize;
 } readerData;
@@ -37,8 +38,10 @@ static inline void writeData(unsigned char size, unsigned int value,
 static inline void readerFillData(unsigned char* input, readerData* data) {
     while (data->bitAmount <= TOP_BYTE_SHIFT) {
         unsigned char byte = 0;
-        if (data->inputSize == 0 || data->inputIdx < data->inputSize) {
+        if (data->inputIdx < data->inputSize) {
             byte = input[data->inputIdx++];
+        } else {
+            data->zeroPadBits += CHAR_BIT;
         }
         data->incomingBits |=
             ((unsigned int)byte) << (TOP_BYTE_SHIFT - data->bitAmount);

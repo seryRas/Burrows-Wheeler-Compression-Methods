@@ -42,6 +42,7 @@ typedef struct {
     bool showHelp;
     const char* filePath;
     unsigned int blockSize;
+    unsigned int threadAmount;
     bzip3Config config;
 } bzip3CliArgs;
 

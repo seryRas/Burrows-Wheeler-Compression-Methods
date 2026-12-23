@@ -3,10 +3,11 @@ set -euo pipefail
 
 INPUT="${1:-./test suites/enwik9}"
 OUT="${2:-res.txt}"
+BZIP2="./bzip2"
 BZIP3="./bzip3"
 
-if [[ ! -x "$BZIP3" ]]; then
-    echo "Error: $BZIP3 not found or not executable. Run 'make bzip3' first." >&2
+if [[ ! -x "$BZIP2" || ! -x "$BZIP3" ]]; then
+    echo "Error: $BZIP2 or $BZIP3 not found or not executable. Run 'make all' first." >&2
     exit 1
 fi
 
@@ -16,128 +17,133 @@ if [[ ! -f "$INPUT" ]]; then
 fi
 
 SUMMARY_TMP="$(mktemp)"
+RUN_LOG=""
+TIME_FILE=""
+
 cleanup() {
-    rm -f "$SUMMARY_TMP" "${INPUT}.bz3"
+    rm -f "$SUMMARY_TMP" "$RUN_LOG" "$TIME_FILE" \
+          "${INPUT}.bz2" "${INPUT}.bz3" "${INPUT}.out"
 }
 trap cleanup EXIT
 
+THREADS=(1 2 4 8)
+
+# (label:block_kb) -> 1 small, 1 medium (default), 1 big per tool
+BZIP2_BLOCKS=("small:100KB:100" "med:900KB:900" "big:4MB:4096")
+BZIP3_BLOCKS=("small:4MB:4096" "med:16MB:16384" "big:64MB:65536")
+
+TOTAL_RUNS=$(( (${#BZIP2_BLOCKS[@]} + ${#BZIP3_BLOCKS[@]}) * ${#THREADS[@]} ))
+RUN_IDX=0
+
 : > "$OUT"
 {
-    echo "============================================================"
-    echo "bzip3 Benchmark"
+    echo "======================================================================================================"
+    echo "bzip2 & bzip3 Multi-Threaded Benchmark"
     echo "Input : $INPUT ($(stat -c%s "$INPUT") bytes)"
     echo "Date  : $(date '+%Y-%m-%d %H:%M:%S')"
-    echo "============================================================"
+    echo "======================================================================================================"
     echo
 } >> "$OUT"
 
-RUN_IDX=0
-TOTAL_RUNS=21
-
 run_case() {
-    local label="$1"
-    shift
-    local flags=()
-    local block_kb=""
-
-    # Optional trailing "-- <block_size_kb>" separates flags from block size arg
-    while [[ $# -gt 0 ]]; do
-        if [[ "$1" == "--" ]]; then
-            shift
-            block_kb="${1:-}"
-            break
-        fi
-        flags+=("$1")
-        shift
-    done
+    local tool_name="$1"
+    local tool_bin="$2"
+    local ext="$3"
+    local size_label="$4"
+    local block_kb="$5"
+    local threads="$6"
 
     RUN_IDX=$((RUN_IDX + 1))
 
-    local cmd=("$BZIP3" "${flags[@]}" "$INPUT")
-    if [[ -n "$block_kb" ]]; then
-        cmd+=("$block_kb")
-    fi
+    local comp_file="${INPUT}.${ext}"
+    local dec_file="${INPUT}.out"
+    rm -f "$comp_file" "$dec_file"
 
-    echo "[$RUN_IDX/$TOTAL_RUNS] Running: $label ..."
+    local comp_cmd=("$tool_bin" "-j" "$threads" "$INPUT" "$block_kb")
+    local dec_cmd=("$tool_bin" "-d" "-j" "$threads" "$comp_file")
+
+    echo "[$RUN_IDX/$TOTAL_RUNS] $tool_name | $size_label (${block_kb} KB) | -j $threads ..."
     {
-        echo "------------------------------------------------------------"
-        echo "[$RUN_IDX/$TOTAL_RUNS] $label"
-        printf 'Command:'
-        printf ' %q' "${cmd[@]}"
+        echo "------------------------------------------------------------------------------------------------------"
+        echo "[$RUN_IDX/$TOTAL_RUNS] $tool_name | $size_label (${block_kb} KB) | threads=$threads"
+        printf 'Compress  :'
+        printf ' %q' "${comp_cmd[@]}"
         echo
-        echo "------------------------------------------------------------"
+        printf 'Decompress:'
+        printf ' %q' "${dec_cmd[@]}"
+        echo
+        echo "------------------------------------------------------------------------------------------------------"
     } >> "$OUT"
 
-    local run_log
-    run_log="$(mktemp)"
-    local time_file
-    time_file="$(mktemp)"
+    RUN_LOG="$(mktemp)"
+    TIME_FILE="$(mktemp)"
 
-    /usr/bin/time -f "%e %M" -o "$time_file" "${cmd[@]}" > "$run_log" 2>&1
-    local total_time peak_rss_kb
-    read -r total_time peak_rss_kb < "$time_file"
-    rm -f "$time_file"
+    # 1. Compress
+    /usr/bin/time -f "%e %M" -o "$TIME_FILE" "${comp_cmd[@]}" > "$RUN_LOG" 2>&1
+    local comp_time comp_rss
+    read -r comp_time comp_rss < "$TIME_FILE"
 
-    cat "$run_log" >> "$OUT"
-    echo "Elapsed : ${total_time} s" >> "$OUT"
-    echo "Peak RSS: ${peak_rss_kb} KB" >> "$OUT"
-    echo >> "$OUT"
-
-    # Extract compressed bytes and ratio % for the summary table
     local comp_bytes ratio
-    comp_bytes="$(awk '/^Compressed:/ {print $4}' "$run_log" || true)"
-    ratio="$(awk -F'[()]' '/^Compressed:/ {print $2}' "$run_log" || true)"
-    printf "%-36s | %12s | %7s | %9s | %10s\n" \
-        "$label" "${comp_bytes:-N/A}" "${ratio:-N/A}" "${total_time:-N/A} s" "${peak_rss_kb:-N/A} KB" \
+    comp_bytes="$(awk '/^Compressed:/ {print $4}' "$RUN_LOG" || true)"
+    ratio="$(awk -F'[()]' '/^Compressed:/ {print $2}' "$RUN_LOG" || true)"
+
+    {
+        cat "$RUN_LOG"
+        echo "Compress Elapsed  : ${comp_time} s | Peak RSS: ${comp_rss} KB"
+    } >> "$OUT"
+
+    # 2. Decompress
+    /usr/bin/time -f "%e %M" -o "$TIME_FILE" "${dec_cmd[@]}" > "$RUN_LOG" 2>&1
+    local dec_time dec_rss
+    read -r dec_time dec_rss < "$TIME_FILE"
+
+    # Verify bit-exact round-trip
+    local verify="OK"
+    if ! cmp -s "$INPUT" "$dec_file"; then
+        verify="FAIL"
+        echo "  WARNING: Decompressed output did NOT match original!" >&2
+    fi
+
+    {
+        cat "$RUN_LOG"
+        echo "Decompress Elapsed: ${dec_time} s | Peak RSS: ${dec_rss} KB | Verify: ${verify}"
+        echo
+    } >> "$OUT"
+
+    printf "%-6s | %-12s | %3s | %12s | %7s | %9s | %10s | %9s | %10s | %s\n" \
+        "$tool_name" "$size_label" "$threads" "${comp_bytes:-N/A}" "${ratio:-N/A}" \
+        "${comp_time:-N/A} s" "${comp_rss:-N/A} KB" \
+        "${dec_time:-N/A} s" "${dec_rss:-N/A} KB" "$verify" \
         >> "$SUMMARY_TMP"
 
-    rm -f "$run_log" "${INPUT}.bz3"
+    rm -f "$RUN_LOG" "$TIME_FILE" "$comp_file" "$dec_file"
+    RUN_LOG=""
+    TIME_FILE=""
 }
 
-# 1. Default run (16 MiB, -ls 4, -lb 20, -lr 4)
-run_case "Default (16MB, -ls 4 -lb 20 -lr 4)"
+for spec in "${BZIP2_BLOCKS[@]}"; do
+    IFS=':' read -r tier label kb <<< "$spec"
+    for t in "${THREADS[@]}"; do
+        run_case "bzip2" "$BZIP2" "bz2" "${tier}(${label})" "$kb" "$t"
+    done
+done
 
-# 2. Block size sweep (1, 4, 8, 32, 128, 256 MiB)
-run_case "Block 1 MB (1024 KB)"     -- 1024
-run_case "Block 4 MB (4096 KB)"     -- 4096
-run_case "Block 8 MB (8192 KB)"     -- 8192
-run_case "Block 32 MB (32768 KB)"   -- 32768
-run_case "Block 128 MB (131072 KB)" -- 131072
-run_case "Block 256 MB (262144 KB)" -- 262144
-
-# 3. LZP sequence size sweep (-ls 0, 2, 8)
-run_case "LZP -ls 0 (disabled)" -ls 0
-run_case "LZP -ls 2"            -ls 2
-run_case "LZP -ls 8"            -ls 8
-
-# 4. LZP skip bytes sweep (-lb 12, 30, 80, 150, 250)
-run_case "LZP -lb 12"  -lb 12
-run_case "LZP -lb 30"  -lb 30
-run_case "LZP -lb 80"  -lb 80
-run_case "LZP -lb 150" -lb 150
-run_case "LZP -lb 250" -lb 250
-
-# 5. Selected combinations for best time / size trade-offs
-# Fast + strong compression: L3-friendly blocks + aggressive LZP shrinks input before BWT+CM
-run_case "Combo fast: 4MB -ls 4 -lb 16 -lr 4"         -ls 4 -lb 16 -lr 4 -- 4096
-run_case "Combo fast-bal: 8MB -ls 4 -lb 20 -lr 4"     -ls 4 -lb 20 -lr 4 -- 8192
-# Balanced default block (16 MiB): faster & smaller than default
-run_case "Combo bal: 16MB -ls 4 -lb 20 -lr 4"         -ls 4 -lb 20 -lr 4 -- 16384
-# Sweet spot (time + size): 32 MiB avoids 128/256M SA-IS cache-miss slowdown
-run_case "Combo sweet: 32MB -ls 4 -lb 20 -lr 4"       -ls 4 -lb 20 -lr 4 -- 32768
-# Max compression: wide BWT window + tuned LZP + optimal -lr 4
-run_case "Combo size: 128MB -ls 5 -lb 24 -lr 4"       -ls 5 -lb 24 -lr 4 -- 131072
-run_case "Combo max: 256MB -ls 4 -lb 20 -lr 4"        -ls 4 -lb 20 -lr 4 -- 262144
+for spec in "${BZIP3_BLOCKS[@]}"; do
+    IFS=':' read -r tier label kb <<< "$spec"
+    for t in "${THREADS[@]}"; do
+        run_case "bzip3" "$BZIP3" "bz3" "${tier}(${label})" "$kb" "$t"
+    done
+done
 
 {
-    echo "=========================================================================================="
+    echo "======================================================================================================="
     echo "SUMMARY TABLE"
-    echo "=========================================================================================="
-    printf "%-36s | %12s | %7s | %9s | %10s\n" \
-        "Configuration" "Comp Bytes" "Ratio" "Time" "Peak RSS"
-    echo "-------------------------------------+--------------+---------+-----------+-----------"
+    echo "======================================================================================================="
+    printf "%-6s | %-12s | %3s | %12s | %7s | %9s | %10s | %9s | %10s | %s\n" \
+        "Tool" "Block Size" "Thr" "Comp Bytes" "Ratio" "Comp Time" "Comp RSS" "Dec Time" "Dec RSS" "Check"
+    echo "-------+--------------+-----+--------------+---------+-----------+------------+-----------+------------+------"
     cat "$SUMMARY_TMP"
-    echo "=========================================================================================="
+    echo "======================================================================================================="
 } >> "$OUT"
 
 echo "Done! Results written to $OUT"

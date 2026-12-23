@@ -81,8 +81,17 @@ void RLE1infoInit(RLE1info* data, unsigned char* input,
 
 errors RLE1decode(RLE1info* data, unsigned char** output,
                   unsigned int* outputSize, unsigned int chunkSize) {
+    if (chunkSize == 0) {
+        *output = NULL;
+        *outputSize = 0;
+        return success;
+    }
+
     *output = malloc(chunkSize);
-    if (!(*output)) return mallocErr;
+    if (!(*output)) {
+        *outputSize = 0;
+        return mallocErr;
+    }
 
     unsigned int index = 0;
     unsigned int outputIndex = 0;
@@ -122,6 +131,19 @@ errors RLE1decode(RLE1info* data, unsigned char** output,
         } else {
             lastChar = c;
             count = 1;
+        }
+    }
+
+    if (count == SEQ_MAXLEN) {
+        if (index >= remaining) {
+            free(*output);
+            *output = NULL;
+            *outputSize = 0;
+            return corruptedData;
+        }
+        if (input[index] == 0) {
+            index++;
+            count = 0;
         }
     }
 

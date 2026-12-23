@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -5,8 +6,31 @@
 #include "bzip2.h"
 
 static void printUsage(const char* progName) {
-    fprintf(stderr, "Usage: %s [-d] <file_path> [block_size_kb]\n", progName);
-    fprintf(stderr, "  -d : Decompress file\n");
+    fprintf(stderr, "Usage: %s [-d] [-j <threads>] <file_path> [block_size_kb]\n",
+            progName);
+    fprintf(stderr, "  -d           : Decompress file\n");
+    fprintf(stderr,
+            "  -j <threads> : Number of threads (default: all available)\n");
+}
+
+static errors parseThreadAmount(const char* valStr,
+                                unsigned int* threadAmount) {
+    if (!valStr || valStr[0] == '\0') {
+        fprintf(stderr, "Missing value for -j. Must be a positive number.\n");
+        return configError;
+    }
+
+    errno = 0;
+    char* endptr = NULL;
+    long long parsed = strtoll(valStr, &endptr, 10);
+    if (errno != 0 || endptr == valStr || *endptr != '\0' || parsed <= 0 ||
+        parsed > INT_MAX) {
+        fprintf(stderr, "Invalid thread count '%s'. Must be > 0.\n", valStr);
+        return configError;
+    }
+
+    *threadAmount = (unsigned int)parsed;
+    return success;
 }
 
 errors parseBzip2Cli(int argc, char** argv, bzip2CliArgs* args) {
@@ -14,6 +38,7 @@ errors parseBzip2Cli(int argc, char** argv, bzip2CliArgs* args) {
     args->showHelp = false;
     args->filePath = NULL;
     args->blockSize = BZIP2_DEFAULT_BLOCK_SIZE;
+    args->threadAmount = 0;
 
     const char* blockSizeStr = NULL;
 
@@ -22,6 +47,17 @@ errors parseBzip2Cli(int argc, char** argv, bzip2CliArgs* args) {
             for (int j = 1; argv[i][j] != '\0'; j++) {
                 if (argv[i][j] == 'd') {
                     args->decompress = true;
+                } else if (argv[i][j] == 'j') {
+                    const char* valStr = NULL;
+                    if (argv[i][j + 1] != '\0') {
+                        valStr = argv[i] + j + 1;
+                    } else if (i + 1 < argc) {
+                        valStr = argv[++i];
+                    }
+                    errors status =
+                        parseThreadAmount(valStr, &args->threadAmount);
+                    if (status != success) return status;
+                    break;
                 } else if (argv[i][j] == 'h') {
                     printUsage(argv[0]);
                     args->showHelp = true;

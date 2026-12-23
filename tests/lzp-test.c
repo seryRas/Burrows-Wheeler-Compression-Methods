@@ -177,26 +177,28 @@ static bool testEscapeByteAtEnd(void) {
 
 static bool checkExactMatchLen(unsigned int matchLen, unsigned char skipSize,
                                bool expectShrink) {
-    // Layout: "WXYZ" + <matchLen unique-ish bytes> + "!" + "WXYZ" + <same matchLen bytes> + "?"
+    // Layout: 4-byte unique marker + <matchLen non-periodic ASCII bytes> + '!'
+    //       + same 4-byte marker  + <same matchLen bytes> + '?'
     unsigned int total = 4 + matchLen + 1 + 4 + matchLen + 1;
     unsigned char* buf = malloc(total);
     unsigned int p = 0;
 
-    buf[p++] = 'W';
-    buf[p++] = 'X';
-    buf[p++] = 'Y';
-    buf[p++] = 'Z';
-    for (unsigned int i = 0; i < matchLen; i++)
-        buf[p++] = (unsigned char)('0' + (i % 70));
-    buf[p++] = '!';
+    const unsigned char marker[4] = {0x81, 0x82, 0x83, 0x84};
+    unsigned int seed = 0x13579BDFu ^ matchLen;
 
-    buf[p++] = 'W';
-    buf[p++] = 'X';
-    buf[p++] = 'Y';
-    buf[p++] = 'Z';
-    for (unsigned int i = 0; i < matchLen; i++)
-        buf[p++] = (unsigned char)('0' + (i % 70));
-    buf[p++] = '?';
+    memcpy(buf + p, marker, 4);
+    p += 4;
+    for (unsigned int i = 0; i < matchLen; i++) {
+        seed = seed * 1103515245u + 12345u;
+        buf[p++] = (unsigned char)(' ' + ((seed >> 16) % 94u));
+    }
+    buf[p++] = 0x85;
+
+    memcpy(buf + p, marker, 4);
+    p += 4;
+    memcpy(buf + p, buf + 4, matchLen);
+    p += matchLen;
+    buf[p++] = 0x86;
 
     unsigned int compSize = 0;
     bool ok = roundTrip(buf, total, 4, skipSize, &compSize);
@@ -428,6 +430,32 @@ static bool testCorruptedDecode(void) {
     EXPECT(LZPdecode(badMatch, out, sizeof(badMatch), &outSize, 4, 64) ==
            corruptedData);
 
+    // Match length below MIN_SKIP_BYTES (0 or 5) -> corrupted
+    unsigned char zeroMatch[] = {
+        'a', 'b', 'c', 'd', 'e', 'a', 'b', 'c', 'd', ESCAPE_BYTE, 0};
+    EXPECT(LZPdecode(zeroMatch, out, sizeof(zeroMatch), &outSize, 4, 9) ==
+           corruptedData);
+    unsigned char tinyMatch[] = {
+        'a', 'b', 'c', 'd', 'e', 'a', 'b', 'c', 'd', ESCAPE_BYTE, 5};
+    EXPECT(LZPdecode(tinyMatch, out, sizeof(tinyMatch), &outSize, 4, 14) ==
+           corruptedData);
+
+    // Back-to-back match tokens without literal between them (prevPos reset)
+    unsigned char dblMatch[] = {'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h',
+                                'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p',
+                                'a', 'b', 'c', 'd', ESCAPE_BYTE, 12,
+                                ESCAPE_BYTE, 12};
+    EXPECT(LZPdecode(dblMatch, out, sizeof(dblMatch), &outSize, 4, 44) ==
+           corruptedData);
+
+    // inputSize < sequenceSize with mismatched expectedOutputSize
+    unsigned char tinyIn[] = {'a', 'b'};
+    EXPECT(LZPdecode(tinyIn, out, 2, &outSize, 4, 3) == corruptedData);
+
+    // sequenceSize > expectedOutputSize
+    unsigned char seqTooBig[] = {'a', 'b', 'c', 'd'};
+    EXPECT(LZPdecode(seqTooBig, out, 4, &outSize, 4, 3) == corruptedData);
+
     // Truncated overflow chain after valid repeated context:
     // "abcd" -> hash("abcd")=4; "e" -> hash("bcde")=5; "abcd" -> prevPos=4;
     // then ESCAPE_BYTE, ESCAPE_OVERFLOW (missing terminating byte)
@@ -459,6 +487,63 @@ static bool testCorruptedDecode(void) {
     EXPECT(LZPdecode(litOverflow, out, sizeof(litOverflow), &outSize, 4, 10) ==
            corruptedData);
 
+    return true;
+}
+
+static bool testMatchAtExactEndAndMaxSkip(void) {
+    // Match terminating at the exact end of input (no trailing byte) across
+    // boundary lengths, plus immediately followed by ESCAPE_BYTE, plus max
+    // skipBytesSize == 255.
+    unsigned int lens[] = {12, 20, 254, 255, 256, 255 + ESCAPE_BYTE, 510, 511};
+    for (unsigned int k = 0; k < sizeof(lens) / sizeof(lens[0]); k++) {
+        unsigned int mlen = lens[k];
+        unsigned int total = 4 + mlen + 1 + 4 + mlen;
+        unsigned char* buf = malloc(total + 1);
+        unsigned int p = 0;
+        memcpy(buf + p, "WXYZ", 4);
+        p += 4;
+        for (unsigned int i = 0; i < mlen; i++)
+            buf[p++] = (unsigned char)('0' + (i % 67));
+        buf[p++] = '!';
+        memcpy(buf + p, "WXYZ", 4);
+        p += 4;
+        for (unsigned int i = 0; i < mlen; i++)
+            buf[p++] = (unsigned char)('0' + (i % 67));
+
+        unsigned int compSize = 0;
+        bool ok = roundTrip(buf, total, 4, MIN_SKIP_BYTES, &compSize);
+        if (!ok || !(compSize < total)) {
+            free(buf);
+            return false;
+        }
+        // Now append ESCAPE_BYTE immediately after match
+        buf[total] = ESCAPE_BYTE;
+        ok = roundTrip(buf, total + 1, 4, MIN_SKIP_BYTES, NULL);
+        free(buf);
+        if (!ok) return false;
+    }
+
+    // skipBytesSize == 255 (UCHAR_MAX)
+    EXPECT(checkExactMatchLen(254, UCHAR_MAX, false));
+    EXPECT(checkExactMatchLen(255, UCHAR_MAX, true));
+    EXPECT(checkExactMatchLen(510, UCHAR_MAX, true));
+    return true;
+}
+
+static bool testEscapeInInitialHeaderAndBackToBackMatches(void) {
+    // Initial sequenceSize bytes are all ESCAPE_BYTE, followed by repeated
+    // phrases that trigger consecutive matches separated by single literals.
+    unsigned char buf[600];
+    unsigned int p = 0;
+    for (int i = 0; i < 4; i++) buf[p++] = ESCAPE_BYTE;
+    for (int rep = 0; rep < 3; rep++) {
+        for (int i = 0; i < 30; i++) buf[p++] = (unsigned char)('A' + (i % 20));
+        buf[p++] = ESCAPE_BYTE;
+        for (int i = 0; i < 30; i++) buf[p++] = (unsigned char)('a' + (i % 20));
+    }
+    unsigned int compSize = 0;
+    EXPECT(roundTrip(buf, p, 4, MIN_SKIP_BYTES, &compSize));
+    EXPECT(compSize < p);
     return true;
 }
 
@@ -536,6 +621,10 @@ int main(void) {
         {"Capacity overflow -> resultBigger (exact boundaries)",
          testCapacityOverflow},
         {"Corrupted input detection in LZPdecode", testCorruptedDecode},
+        {"Match at exact EOF, trailing ESCAPE_BYTE & skipSize=255",
+         testMatchAtExactEndAndMaxSkip},
+        {"ESCAPE_BYTE in initial header & back-to-back matches",
+         testEscapeInInitialHeaderAndBackToBackMatches},
         {"Corpus round-trip: bible.txt", testCorpusBible},
         {"Corpus round-trip: world192.txt", testCorpusWorld192},
         {"Corpus round-trip: pic", testCorpusPic},

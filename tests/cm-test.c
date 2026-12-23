@@ -162,6 +162,60 @@ static bool test100kRandomRuns(void) {
     return true;
 }
 
+static bool testExtremeBitSaturationAllRates(void) {
+    // Long alternating blocks of 0x00 and 0xFF saturate probabilities all the
+    // way down to AE_MIN_PROB and up to AE_MAX_PROB, then violently flip.
+    unsigned int n = 30000;
+    unsigned char* d = malloc(n);
+    EXPECT(d != NULL);
+    memset(d, 0x00, 10000);
+    memset(d + 10000, 0xFF, 10000);
+    memset(d + 20000, 0x00, 10000);
+
+    uint8_t rates[] = {CM_MIN_RATE, CM_DEFAULT_RATE, CM_MAX_RATE};
+    for (int i = 0; i < 3; i++) {
+        if (!cmRoundTrip(d, n, rates[i], NULL)) {
+            printf("    extreme saturation failed at rate %u\n", rates[i]);
+            free(d);
+            return false;
+        }
+    }
+    free(d);
+    return true;
+}
+
+static bool testTinyInputsAndZeroExpectedDecode(void) {
+    unsigned char* out = (unsigned char*)1;
+    unsigned int outN = 99;
+    unsigned char dummy[8] = {0};
+    EXPECT(cmDecode(dummy, 8, &out, &outN, 0, CM_DEFAULT_RATE) == success);
+    EXPECT(out == NULL && outN == 0);
+
+    // Sizes 1..32 of identical bytes: tiny ones return resultBigger, larger ones
+    // compress and must decode bit-identically.
+    unsigned char buf[32];
+    memset(buf, 'Z', sizeof(buf));
+    for (unsigned int n = 1; n <= 32; n++) {
+        unsigned char* comp = NULL;
+        unsigned int compN = 0;
+        errors st = cmEncode(buf, n, &comp, &compN, CM_DEFAULT_RATE);
+        if (st == resultBigger) {
+            EXPECT(comp == NULL && compN == 0);
+        } else {
+            EXPECT(st == success);
+            unsigned char* dec = NULL;
+            unsigned int decN = 0;
+            EXPECT(cmDecode(comp, compN, &dec, &decN, n, CM_DEFAULT_RATE) ==
+                   success);
+            bool ok = bytesMatch(dec, decN, buf, n);
+            free(comp);
+            free(dec);
+            if (!ok) return false;
+        }
+    }
+    return true;
+}
+
 int main(void) {
     testEntry tests[] = {
         {"CM: empty input", testEmptyInput},
@@ -175,6 +229,10 @@ int main(void) {
         {"CM: incompressible random -> resultBigger",
          testIncompressibleRandomReturnsResultBigger},
         {"CM: 100k random runs round-trip", test100kRandomRuns},
+        {"CM: extreme 0x00/0xFF saturation across min/default/max rates",
+         testExtremeBitSaturationAllRates},
+        {"CM: tiny inputs (1..32) & zero expectedOutputSize decode",
+         testTinyInputsAndZeroExpectedDecode},
     };
 
     return runTests(tests, sizeof(tests) / sizeof(tests[0]));

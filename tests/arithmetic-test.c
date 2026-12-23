@@ -253,6 +253,71 @@ static bool testConfigAndCorruptedErrors(void) {
     return true;
 }
 
+static bool testZeroBitsAndExactCapacity(void) {
+    // 0 bits encoded: flush writes 4 bytes; exact capacity 4 succeeds, 3 fails
+    ArithmeticEncoder enc;
+    EXPECT(arithmeticEncoderInit(&enc, 4) == success);
+    EXPECT(arithmeticEncoderFlush(&enc) == success);
+    EXPECT(enc.size == 4);
+    ArithmeticDecoder dec;
+    EXPECT(arithmeticDecoderInit(&dec, enc.buf, enc.size) == success);
+    arithmeticEncoderFree(&enc);
+
+    EXPECT(arithmeticEncoderInit(&enc, 3) == success);
+    EXPECT(arithmeticEncoderFlush(&enc) == resultBigger);
+    arithmeticEncoderFree(&enc);
+
+    // Exact capacity on a non-trivial bit stream: encSize succeeds, encSize-1 fails
+    unsigned char bits[500];
+    uint16_t probs[500];
+    rngState = 112233;
+    for (int i = 0; i < 500; i++) {
+        bits[i] = (unsigned char)(rng() & 1);
+        probs[i] = (uint16_t)(AE_MIN_PROB + (rng() % AE_MAX_PROB));
+    }
+    unsigned int exactN = 0;
+    EXPECT(roundTripBits(bits, probs, 500, 1000, &exactN));
+    EXPECT(exactN > 4);
+    EXPECT(roundTripBits(bits, probs, 500, exactN, NULL));
+
+    // exactN - 1 must abort with resultBigger
+    EXPECT(arithmeticEncoderInit(&enc, exactN - 1) == success);
+    errors st = success;
+    for (int i = 0; i < 500 && st == success; i++)
+        st = arithmeticEncodeBit(&enc, bits[i], probs[i]);
+    if (st == success) st = arithmeticEncoderFlush(&enc);
+    arithmeticEncoderFree(&enc);
+    EXPECT(st == resultBigger);
+    return true;
+}
+
+static bool testNarrowRangeAndBoundaryProbs(void) {
+    // Stress narrow range (high - low -> 1) and boundary probabilities
+    // (1, 2, 16383, 16384, 16385, 32766, 32767) with worst-case flips.
+    uint16_t bprobs[] = {AE_MIN_PROB,
+                         AE_MIN_PROB + 1,
+                         AE_PROB_SCALE / 2 - 1,
+                         AE_PROB_SCALE / 2,
+                         AE_PROB_SCALE / 2 + 1,
+                         AE_MAX_PROB - 1,
+                         AE_MAX_PROB};
+    unsigned int n = 10000;
+    unsigned char* bits = malloc(n);
+    uint16_t* probs = malloc(n * sizeof(uint16_t));
+    EXPECT(bits && probs);
+
+    for (unsigned int i = 0; i < n; i++) {
+        probs[i] = bprobs[i % 7];
+        // Deliberately trigger long near-zero-range runs & surprises
+        bits[i] = (unsigned char)(((i / 17) ^ i) & 1);
+    }
+
+    bool ok = roundTripBits(bits, probs, n, n * 4 + 16, NULL);
+    free(bits);
+    free(probs);
+    return ok;
+}
+
 int main(void) {
     testEntry tests[] = {
         {"Arithmetic: single bits across extreme probs", testSingleBits},
@@ -269,6 +334,10 @@ int main(void) {
          testResultBiggerEarlyAbort},
         {"Arithmetic: invalid prob & short input errors",
          testConfigAndCorruptedErrors},
+        {"Arithmetic: 0 bits & exact capacity boundary",
+         testZeroBitsAndExactCapacity},
+        {"Arithmetic: narrow-range & boundary probabilities stress",
+         testNarrowRangeAndBoundaryProbs},
     };
 
     return runTests(tests, sizeof(tests) / sizeof(tests[0]));

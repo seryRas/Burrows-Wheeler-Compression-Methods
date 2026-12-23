@@ -133,6 +133,42 @@ static bool mtfRtSparseDict(void) {
     return ok;
 }
 
+static bool mtfDecEmptyInputAndEmptyDict(void) {
+    unsigned char dict[] = {'a'};
+    unsigned char out[1];
+    EXPECT(MTFdecode((unsigned char*)"", 0, out, dict, 1) == success);
+    EXPECT(MTFdecode((unsigned char*)"", 0, out, dict, 0) == success);
+    const unsigned char in[] = {0};
+    EXPECT(MTFdecode((unsigned char*)in, 1, out, dict, 0) == corruptedData);
+    return true;
+}
+
+static bool mtfWorstCaseAll256Reverse(void) {
+    // Accessing the last element of a 256-entry dict 256 times in a row emits
+    // index 255 every time, then reverses the dictionary.
+    unsigned char in[512];
+    for (int i = 0; i < 256; i++) in[i] = (unsigned char)(255 - i);
+    for (int i = 0; i < 256; i++) in[256 + i] = (unsigned char)i;
+
+    unsigned char d1[256], d2[256];
+    for (int i = 0; i < 256; i++) d1[i] = d2[i] = (unsigned char)i;
+
+    unsigned char enc[512], dec[512];
+    EXPECT(MTFencode(in, 512, enc, d1, 256) == success);
+    for (int i = 0; i < 256; i++) EXPECT(enc[i] == 255);
+    EXPECT(MTFdecode(enc, 512, dec, d2, 256) == success);
+    return bytesMatch(dec, 512, in, 512);
+}
+
+static bool mtfDecBoundary255With255Dict(void) {
+    unsigned char dict[255];
+    for (int i = 0; i < 255; i++) dict[i] = (unsigned char)i;
+    const unsigned char in[] = {254, 255};
+    unsigned char out[2];
+    EXPECT(MTFdecode((unsigned char*)in, 2, out, dict, 255) == corruptedData);
+    return true;
+}
+
 // ============================================================================
 
 static const testEntry tests[] = {
@@ -147,6 +183,12 @@ static const testEntry tests[] = {
     {"MTFdecode: index out of range", mtfDecIndexOutOfRange},
     {"MTF round trip: random, full dictionary", mtfRtRandomFullDict},
     {"MTF round trip: sparse dictionary from inUseMap", mtfRtSparseDict},
+    {"MTFdecode: empty input and empty dictionary",
+     mtfDecEmptyInputAndEmptyDict},
+    {"MTF round trip: worst-case 256 reverse sweep",
+     mtfWorstCaseAll256Reverse},
+    {"MTFdecode: index 255 out of range for 255-entry dict",
+     mtfDecBoundary255With255Dict},
 };
 
 int main(void) {

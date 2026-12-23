@@ -886,6 +886,77 @@ testResult retransformBoundaryIndexTest() {
     return pass;
 }
 
+testResult exhaustiveTernarySmallTest() {
+    const char* name = "Exhaustive 3-symbol strings len 1..7 (oracle)";
+    unsigned char buf[7];
+    unsigned int total = 1;
+    for (unsigned int len = 1; len <= 7; len++) {
+        total *= 3u;
+        for (unsigned int mask = 0; mask < total; mask++) {
+            unsigned int v = mask;
+            for (unsigned int i = 0; i < len; i++) {
+                buf[i] = (unsigned char)(v % 3u);
+                v /= 3u;
+            }
+            testResult r = verifyAgainstOracle(name, buf, len, true);
+            if (r != pass) return r;
+        }
+    }
+    fprintf(stdout, "PASS: %s\n", name);
+    return pass;
+}
+
+testResult all256StructuredPatternsTest() {
+    const char* name = "All 256 symbols descending/sawtooth/doubled (oracle)";
+    unsigned char buf[512];
+
+    // Descending 255..0
+    for (unsigned int i = 0; i < 256; i++) buf[i] = (unsigned char)(255u - i);
+    if (verifyAgainstOracle(name, buf, 256, true) != pass) return fail;
+
+    // Doubled 0,0,1,1,...,255,255
+    for (unsigned int i = 0; i < 256; i++) {
+        buf[2 * i] = (unsigned char)i;
+        buf[2 * i + 1] = (unsigned char)i;
+    }
+    if (verifyAgainstOracle(name, buf, 512, true) != pass) return fail;
+
+    // Sawtooth repeated 255..0, 255..0
+    for (unsigned int i = 0; i < 512; i++) buf[i] = (unsigned char)(255u - (i % 256u));
+    if (verifyAgainstOracle(name, buf, 512, true) != pass) return fail;
+
+    fprintf(stdout, "PASS: %s\n", name);
+    return pass;
+}
+
+testResult periodicAndFuzzOracleTest() {
+    const char* name = "Periodic strings & 200 random fuzz cases (oracle)";
+    unsigned int periods[] = {2, 3, 5, 7, 13, 17};
+    unsigned char buf[513];
+    for (unsigned int p = 0; p < sizeof(periods) / sizeof(periods[0]); p++) {
+        unsigned int per = periods[p];
+        for (unsigned int i = 0; i < 513; i++)
+            buf[i] = (unsigned char)((i % per) * (255u / per));
+        if (verifyAgainstOracle(name, buf, 513, true) != pass) return fail;
+    }
+
+    unsigned int rng = 0xDEADBEEFu;
+    unsigned int alphas[] = {2, 3, 4, 16, 256};
+    for (unsigned int c = 0; c < 200; c++) {
+        rng = rng * 1103515245u + 12345u;
+        unsigned int len = 1u + ((rng >> 16) % 513u);
+        unsigned int alpha = alphas[c % 5];
+        for (unsigned int i = 0; i < len; i++) {
+            rng = rng * 1103515245u + 12345u;
+            buf[i] = (unsigned char)((rng >> 16) % alpha);
+        }
+        if (verifyAgainstOracle(name, buf, len, true) != pass) return fail;
+    }
+
+    fprintf(stdout, "PASS: %s\n", name);
+    return pass;
+}
+
 int main() {
     int counter[3] = {0};
     counter[transformationTest()]++;
@@ -921,6 +992,9 @@ int main() {
     counter[thueMorseDeepRecursionTest()]++;
     counter[largeStructuredBlockTest()]++;
     counter[retransformBoundaryIndexTest()]++;
+    counter[exhaustiveTernarySmallTest()]++;
+    counter[all256StructuredPatternsTest()]++;
+    counter[periodicAndFuzzOracleTest()]++;
 
     fprintf(stdout, "Tests completed, PASSES: %i, FAILS: %i, ERRORS:%i\n",
             counter[pass], counter[fail], counter[error]);

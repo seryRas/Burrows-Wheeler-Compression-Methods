@@ -26,9 +26,10 @@ static inline errors freeDecompressBuffers(errors status, unsigned char* rle2,
 errors bzip2CompressBlock(unsigned char* inputData, unsigned int dataSize,
                           unsigned char** outputData,
                           unsigned int* outputSize) {
+    *outputData = NULL;
+    *outputSize = 0;
+
     if (dataSize == 0) {
-        *outputData = NULL;
-        *outputSize = 0;
         return success;
     }
 
@@ -110,6 +111,10 @@ errors bzip2CompressBlock(unsigned char* inputData, unsigned int dataSize,
     header.compressedSize = huffSize;
 
     // Assemble block: [bzip2Header] + [Huffman Payload]
+    if (huffSize > UINT_MAX - (unsigned int)sizeof(bzip2Header))
+        return freeCompressBuffers(sizeTooBig, rle1Out, bwtOut, mtfOut, rle2Out,
+                                   huffOut);
+
     *outputSize = (unsigned int)sizeof(bzip2Header) + huffSize;
     *outputData = malloc(*outputSize);
     if (!(*outputData))
@@ -134,11 +139,16 @@ errors bzip2DecompressBlock(unsigned char* inputData, unsigned int inputSize,
     bzip2Header header;
     memcpy(&header, inputData, sizeof(bzip2Header));
 
-    if (inputSize < sizeof(bzip2Header) + header.compressedSize)
+    if (header.compressedSize > inputSize - sizeof(bzip2Header))
         return corruptedData;
 
     if (header.origSize == 0) {
         return success;
+    }
+
+    if (header.rle1Size == 0 || header.rle2Size == 0 || header.bwtIndex == 0 ||
+        header.bwtIndex > header.rle1Size) {
+        return corruptedData;
     }
 
     errors status;
@@ -206,7 +216,7 @@ errors bzip2DecompressBlock(unsigned char* inputData, unsigned int inputSize,
     status = RLE1decode(&rle1Info, outputData, outputSize, header.origSize);
     free(rle1Dec);
     rle1Dec = NULL;
-    if (status != success || *outputSize != header.origSize) {
+    if (status != success || *outputSize != header.origSize || !rle1Info.done) {
         if (*outputData) {
             free(*outputData);
             *outputData = NULL;
@@ -221,7 +231,10 @@ errors bzip2DecompressBlock(unsigned char* inputData, unsigned int inputSize,
 
 #ifndef BZIP2_TEST
 
+#include <sched.h>
 #include <stdarg.h>
+
+#include "mtWriteQueue.h"
 
 static errors cleanupRun(errors status, FILE* inputFile, FILE* outputFile,
                          void* buffer, const char* errFmt, ...) {
@@ -237,37 +250,10 @@ static errors cleanupRun(errors status, FILE* inputFile, FILE* outputFile,
     return status;
 }
 
-static errors processCompressBlock(unsigned char* inputData,
-                                   unsigned int dataSize, FILE* outputFile,
-                                   unsigned long long* totalOrig,
-                                   unsigned long long* totalComp) {
-    unsigned char* compressedData = NULL;
-    unsigned int compressedSize = 0;
-    errors status = bzip2CompressBlock(inputData, dataSize, &compressedData,
-                                       &compressedSize);
-    if (status != success) {
-        return cleanupRun(status, NULL, NULL, compressedData,
-                          "Compression failed with error: %d\n", status);
-    }
-
-    if (compressedSize > 0 && outputFile) {
-        size_t written = fwrite(compressedData, 1, compressedSize, outputFile);
-        if (written < compressedSize) {
-            return cleanupRun(fileErr, NULL, NULL, compressedData,
-                              "Error writing compressed data to file\n");
-        }
-    }
-
-    *totalOrig += dataSize;
-    *totalComp += compressedSize;
-
-    free(compressedData);
-    return success;
-}
-
 static errors runCompression(const char* filePath, unsigned int blockSize,
                              unsigned long long* totalOrigBytes,
-                             unsigned long long* totalCompBytes) {
+                             unsigned long long* totalCompBytes,
+                             unsigned int threadAmount) {
     char outPath[MAX_PATH_LEN];
     snprintf(outPath, sizeof(outPath), "%s.bz2", filePath);
 
@@ -283,32 +269,95 @@ static errors runCompression(const char* filePath, unsigned int blockSize,
                           "Failed to create output file: %s\n", outPath);
     }
 
-    unsigned char* inputData = malloc(blockSize);
-    if (!inputData) {
-        return cleanupRun(mallocErr, inputFile, outputFile, NULL, NULL);
+    unsigned int numThreads = resolveThreadAmount(threadAmount);
+    unsigned int slotCount = numThreads * SLOT_BUFFER_MULTIPLIER;
+
+    WriteQueue queue;
+    errors qStatus =
+        initWriteQueue(&queue, slotCount, outputFile, totalOrigBytes,
+                       totalCompBytes, "Compression");
+    if (qStatus != success) {
+        return cleanupRun(qStatus, inputFile, outputFile, NULL, NULL);
     }
 
-    int blockNum = 1;
-    size_t bytesRead;
+    omp_lock_t readLock;
+    omp_init_lock(&readLock);
+    unsigned long long nextBlockId = 0;
+    bool eof = false;
 
-    while ((bytesRead = fread(inputData, 1, blockSize, inputFile)) > 0) {
-        unsigned int currentSize = (unsigned int)bytesRead;
-        errors status = processCompressBlock(
-            inputData, currentSize, outputFile, totalOrigBytes, totalCompBytes);
-        if (status != success) {
-            return cleanupRun(status, inputFile, outputFile, inputData, NULL);
+#pragma omp parallel num_threads((int)numThreads) default(none) \
+    shared(inputFile, blockSize, readLock, nextBlockId, eof, queue)
+    {
+        unsigned char* inBuf = NULL;
+
+        while (true) {
+            unsigned long long myBlockId = 0;
+            unsigned int myInSize = 0;
+
+            omp_set_lock(&readLock);
+            if (hasQueueError(&queue) || eof) {
+                omp_unset_lock(&readLock);
+                break;
+            }
+            if (!isFreeSlot(&queue, nextBlockId)) {
+                omp_unset_lock(&readLock);
+                sched_yield();
+                continue;
+            }
+
+            if (!inBuf) {
+                inBuf = malloc(blockSize);
+                if (!inBuf) {
+                    recordError(
+                        &queue, mallocErr,
+                        "Error: Out of memory allocating input buffer\n");
+                    omp_unset_lock(&readLock);
+                    break;
+                }
+            }
+
+            size_t bytesRead = fread(inBuf, 1, blockSize, inputFile);
+            if (ferror(inputFile)) {
+                recordError(&queue, fileErr, "Error reading from input file\n");
+                eof = true;
+                omp_unset_lock(&readLock);
+                break;
+            }
+            if (bytesRead == 0) {
+                eof = true;
+                omp_unset_lock(&readLock);
+                break;
+            }
+
+            myBlockId = nextBlockId++;
+            myInSize = (unsigned int)bytesRead;
+            if (bytesRead < blockSize && feof(inputFile)) {
+                eof = true;
+            }
+            omp_unset_lock(&readLock);
+
+            unsigned char* outBuf = NULL;
+            unsigned int outSize = 0;
+            errors status =
+                bzip2CompressBlock(inBuf, myInSize, &outBuf, &outSize);
+
+            submitAndDrainSlot(&queue, myBlockId, outBuf, outSize, myInSize,
+                               status);
         }
-        blockNum++;
+
+        free(inBuf);
     }
 
-    if (ferror(inputFile)) {
-        return cleanupRun(fileErr, inputFile, outputFile, inputData,
-                          "Error reading from input file\n");
+    errors finalStatus = queue.firstErr;
+    destroyWriteQueue(&queue);
+    omp_destroy_lock(&readLock);
+    cleanupRun(finalStatus, inputFile, outputFile, NULL, NULL);
+
+    if (finalStatus != success) {
+        return finalStatus;
     }
 
-    cleanupRun(success, inputFile, outputFile, inputData, NULL);
-
-    if (blockNum == 1) {
+    if (nextBlockId == 0) {
         printf("File was empty. No blocks processed.\n");
     } else {
         printf("Compressed: %llu -> %llu bytes (%.2f%%), Output: %s\n",
@@ -324,7 +373,8 @@ static errors runCompression(const char* filePath, unsigned int blockSize,
 
 static errors runDecompression(const char* filePath,
                                unsigned long long* totalCompBytes,
-                               unsigned long long* totalOrigBytes) {
+                               unsigned long long* totalOrigBytes,
+                               unsigned int threadAmount) {
     char outPath[MAX_PATH_LEN];
     size_t len = strlen(filePath);
     if (len > 4 && strcmp(filePath + len - 4, ".bz2") == 0) {
@@ -352,80 +402,135 @@ static errors runDecompression(const char* filePath,
                           "Failed to create output file: %s\n", outPath);
     }
 
-    int blockNum = 1;
+    unsigned int numThreads = resolveThreadAmount(threadAmount);
+    unsigned int slotCount = numThreads * SLOT_BUFFER_MULTIPLIER;
 
-    while (1) {
-        bzip2Header header;
-        size_t headerRead = fread(&header, 1, sizeof(bzip2Header), inputFile);
-        if (headerRead == 0) {
-            break;
-        }
-        if (headerRead < sizeof(bzip2Header)) {
-            return cleanupRun(
-                corruptedData, inputFile, outputFile, NULL,
-                "Error: Truncated header in block %d (read %zu/%zu bytes)\n",
-                blockNum, headerRead, sizeof(bzip2Header));
-        }
+    WriteQueue queue;
+    errors qStatus =
+        initWriteQueue(&queue, slotCount, outputFile, totalCompBytes,
+                       totalOrigBytes, "Decompression");
+    if (qStatus != success) {
+        return cleanupRun(qStatus, inputFile, outputFile, NULL, NULL);
+    }
 
-        unsigned int blockSize =
-            (unsigned int)sizeof(bzip2Header) + header.compressedSize;
-        unsigned char* blockBuffer = malloc(blockSize);
-        if (!blockBuffer) {
-            return cleanupRun(
-                mallocErr, inputFile, outputFile, NULL,
-                "Error: Out of memory allocating %u bytes for block %d\n",
-                blockSize, blockNum);
-        }
+    omp_lock_t readLock;
+    omp_init_lock(&readLock);
 
-        memcpy(blockBuffer, &header, sizeof(bzip2Header));
+    unsigned long long nextBlockId = 0;
+    bool eof = false;
 
-        size_t payloadRead = fread(blockBuffer + sizeof(bzip2Header), 1,
-                                   header.compressedSize, inputFile);
-        if (payloadRead < header.compressedSize) {
-            return cleanupRun(
-                corruptedData, inputFile, outputFile, blockBuffer,
-                "Error: Truncated payload in block %d (read %zu/%u bytes)\n",
-                blockNum, payloadRead, header.compressedSize);
-        }
+#pragma omp parallel num_threads((int)numThreads) default(none) \
+    shared(inputFile, readLock, nextBlockId, eof, queue)
+    {
+        while (true) {
+            unsigned long long myBlockId = 0;
+            unsigned char* blockBuffer = NULL;
+            unsigned int blockSize = 0;
 
-        unsigned char* decompressedData = NULL;
-        unsigned int decompressedSize = 0;
-        errors status = bzip2DecompressBlock(
-            blockBuffer, blockSize, &decompressedData, &decompressedSize);
-        free(blockBuffer);
-
-        if (status != success) {
-            return cleanupRun(
-                status, inputFile, outputFile, decompressedData,
-                "Decompression of block %d failed with error: %d\n", blockNum,
-                status);
-        }
-
-        if (decompressedSize > 0) {
-            size_t written =
-                fwrite(decompressedData, 1, decompressedSize, outputFile);
-            if (written < decompressedSize) {
-                return cleanupRun(
-                    fileErr, inputFile, outputFile, decompressedData,
-                    "Error writing decompressed data for block %d\n", blockNum);
+            omp_set_lock(&readLock);
+            if (hasQueueError(&queue) || eof) {
+                omp_unset_lock(&readLock);
+                break;
             }
+            if (!isFreeSlot(&queue, nextBlockId)) {
+                omp_unset_lock(&readLock);
+                sched_yield();
+                continue;
+            }
+
+            bzip2Header header;
+            size_t headerRead =
+                fread(&header, 1, sizeof(bzip2Header), inputFile);
+            if (ferror(inputFile)) {
+                recordError(&queue, fileErr, "Error reading from input file\n");
+                eof = true;
+                omp_unset_lock(&readLock);
+                break;
+            }
+            if (headerRead == 0) {
+                eof = true;
+                omp_unset_lock(&readLock);
+                break;
+            }
+            if (headerRead < sizeof(bzip2Header)) {
+                recordError(&queue, corruptedData,
+                            "Error: Truncated header in block %llu (read "
+                            "%zu/%zu bytes)\n",
+                            nextBlockId + 1, headerRead, sizeof(bzip2Header));
+                eof = true;
+                omp_unset_lock(&readLock);
+                break;
+            }
+            if (header.compressedSize >
+                UINT_MAX - (unsigned int)sizeof(bzip2Header)) {
+                recordError(&queue, corruptedData,
+                            "Error: Invalid block size in block %llu\n",
+                            nextBlockId + 1);
+                eof = true;
+                omp_unset_lock(&readLock);
+                break;
+            }
+
+            blockSize =
+                (unsigned int)sizeof(bzip2Header) + header.compressedSize;
+            blockBuffer = malloc(blockSize);
+            if (!blockBuffer) {
+                recordError(&queue, mallocErr,
+                            "Error: Out of memory allocating %u bytes for "
+                            "block %llu\n",
+                            blockSize, nextBlockId + 1);
+                eof = true;
+                omp_unset_lock(&readLock);
+                break;
+            }
+
+            memcpy(blockBuffer, &header, sizeof(bzip2Header));
+
+            size_t payloadRead = fread(blockBuffer + sizeof(bzip2Header), 1,
+                                       header.compressedSize, inputFile);
+            if (ferror(inputFile)) {
+                free(blockBuffer);
+                recordError(&queue, fileErr, "Error reading from input file\n");
+                eof = true;
+                omp_unset_lock(&readLock);
+                break;
+            }
+            if (payloadRead < header.compressedSize) {
+                free(blockBuffer);
+                recordError(&queue, corruptedData,
+                            "Error: Truncated payload in block %llu (read "
+                            "%zu/%u bytes)\n",
+                            nextBlockId + 1, payloadRead,
+                            header.compressedSize);
+                eof = true;
+                omp_unset_lock(&readLock);
+                break;
+            }
+
+            myBlockId = nextBlockId++;
+            omp_unset_lock(&readLock);
+
+            unsigned char* decompressedData = NULL;
+            unsigned int decompressedSize = 0;
+            errors status = bzip2DecompressBlock(
+                blockBuffer, blockSize, &decompressedData, &decompressedSize);
+            free(blockBuffer);
+
+            submitAndDrainSlot(&queue, myBlockId, decompressedData,
+                               decompressedSize, blockSize, status);
         }
-
-        *totalCompBytes += blockSize;
-        *totalOrigBytes += decompressedSize;
-
-        free(decompressedData);
-        blockNum++;
     }
 
-    if (ferror(inputFile)) {
-        return cleanupRun(fileErr, inputFile, outputFile, NULL,
-                          "Error reading from input file\n");
+    errors finalStatus = queue.firstErr;
+    destroyWriteQueue(&queue);
+    omp_destroy_lock(&readLock);
+    cleanupRun(finalStatus, inputFile, outputFile, NULL, NULL);
+
+    if (finalStatus != success) {
+        return finalStatus;
     }
 
-    cleanupRun(success, inputFile, outputFile, NULL, NULL);
-
-    if (blockNum == 1) {
+    if (nextBlockId == 0) {
         printf("File was empty. No blocks decompressed.\n");
     } else {
         printf("Decompressed: %llu -> %llu bytes, Output: %s\n",
@@ -445,11 +550,11 @@ int main(int argc, char** argv) {
     unsigned long long totalCompBytes = 0;
 
     if (args.decompress) {
-        return runDecompression(args.filePath, &totalCompBytes,
-                                &totalOrigBytes);
+        return runDecompression(args.filePath, &totalCompBytes, &totalOrigBytes,
+                                args.threadAmount);
     }
     return runCompression(args.filePath, args.blockSize, &totalOrigBytes,
-                          &totalCompBytes);
+                          &totalCompBytes, args.threadAmount);
 }
 
 #endif

@@ -8,10 +8,12 @@
 
 static void printUsage(const char* progName) {
     fprintf(stderr,
-            "Usage: %s [-d] [-lb <skip_bytes>] [-ls <seq_size>] [-lr <rate>] "
-            "<file_path> [block_size_kb]\n",
+            "Usage: %s [-d] [-j <threads>] [-lb <skip_bytes>] [-ls <seq_size>] "
+            "[-lr <rate>] <file_path> [block_size_kb]\n",
             progName);
     fprintf(stderr, "  -d               : Decompress file\n");
+    fprintf(stderr,
+            "  -j <threads>     : Number of threads (default: all available)\n");
     fprintf(stderr,
             "  -lb <skip_bytes> : LZP minimum match length (%u-%u, default %u)\n",
             MIN_SKIP_BYTES, UCHAR_MAX, BZIP3_DEFAULT_LZP_SKIP);
@@ -22,6 +24,26 @@ static void printUsage(const char* progName) {
     fprintf(stderr,
             "  -lr <rate>       : CM learning rate (%u-%u, default %u)\n",
             CM_MIN_RATE, CM_MAX_RATE, CM_DEFAULT_RATE);
+}
+
+static errors parseThreadAmount(const char* valStr,
+                                unsigned int* threadAmount) {
+    if (!valStr || valStr[0] == '\0') {
+        fprintf(stderr, "Missing value for -j. Must be a positive number.\n");
+        return configError;
+    }
+
+    errno = 0;
+    char* endptr = NULL;
+    long long parsed = strtoll(valStr, &endptr, 10);
+    if (errno != 0 || endptr == valStr || *endptr != '\0' || parsed <= 0 ||
+        parsed > INT_MAX) {
+        fprintf(stderr, "Invalid thread count '%s'. Must be > 0.\n", valStr);
+        return configError;
+    }
+
+    *threadAmount = (unsigned int)parsed;
+    return success;
 }
 
 static unsigned char parseUint8Option(const char* flagName, const char* valStr,
@@ -73,6 +95,7 @@ errors parseBzip3Cli(int argc, char** argv, bzip3CliArgs* args) {
     args->showHelp = false;
     args->filePath = NULL;
     args->blockSize = BZIP3_DEFAULT_BLOCK_SIZE;
+    args->threadAmount = 0;
     args->config.lzpSeqSize = BZIP3_DEFAULT_LZP_SEQ;
     args->config.lzpSkipBytes = BZIP3_DEFAULT_LZP_SKIP;
     args->config.cmRate = CM_DEFAULT_RATE;
@@ -115,6 +138,17 @@ errors parseBzip3Cli(int argc, char** argv, bzip3CliArgs* args) {
             for (int j = 1; argv[i][j] != '\0'; j++) {
                 if (argv[i][j] == 'd') {
                     args->decompress = true;
+                } else if (argv[i][j] == 'j') {
+                    const char* valStr = NULL;
+                    if (argv[i][j + 1] != '\0') {
+                        valStr = argv[i] + j + 1;
+                    } else if (i + 1 < argc) {
+                        valStr = argv[++i];
+                    }
+                    errors status =
+                        parseThreadAmount(valStr, &args->threadAmount);
+                    if (status != success) return status;
+                    break;
                 } else if (argv[i][j] == 'h') {
                     printUsage(argv[0]);
                     args->showHelp = true;

@@ -168,6 +168,10 @@ errors LZPdecode(unsigned char* input, unsigned char* output,
                     return corruptedData;
                 }
                 seqLen += input[index++];
+                if (seqLen < MIN_SKIP_BYTES) {
+                    free(hashTable);
+                    return corruptedData;
+                }
 
                 for (unsigned int i = 0; i < seqLen; i++) {
                     output[(*outputSize)++] = output[prevPos + i];

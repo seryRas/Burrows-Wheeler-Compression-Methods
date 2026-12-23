@@ -431,6 +431,194 @@ static bool bzipDecTruncatedPayload(void) {
     return true;
 }
 
+static bool bzipRtTrailingRunsAndBoundaries(void) {
+    // Specifically test blocks ending with runs of 3, 4, 5, 258, 259, 260, 263,
+    // and 518 identical bytes (including spaces and 0x00), both standalone and
+    // preceded by mixed data.
+    static const unsigned int tailLens[] = {3, 4, 5, 258, 259, 260, 263, 518};
+    unsigned char tailChars[] = {' ', 0x00, 'A', 0xFF};
+    for (unsigned int c = 0; c < sizeof(tailChars); c++) {
+        for (unsigned int i = 0; i < sizeof(tailLens) / sizeof(tailLens[0]);
+             i++) {
+            unsigned int tlen = tailLens[i];
+            unsigned int n = 128 + tlen;
+            unsigned char* buf = malloc(n);
+            for (unsigned int j = 0; j < 128; j++)
+                buf[j] = (unsigned char)('a' + (j % 23));
+            memset(buf + 128, tailChars[c], tlen);
+            bool ok = bzipBlockRoundTrip(buf, n);
+            free(buf);
+            if (!ok) {
+                printf("    failed trailing char=0x%02X len=%u\n", tailChars[c],
+                       tlen);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool bzipRtDeepHuffmanAndUniform256(void) {
+    // 1. Uniform all-256 symbols (depthCounts[8] == 256 edge case)
+    unsigned int n256 = 256 * 40;
+    unsigned char* u = malloc(n256);
+    for (unsigned int i = 0; i < n256; i++) u[i] = (unsigned char)(i % 256);
+    bool ok = bzipBlockRoundTrip(u, n256);
+    free(u);
+    if (!ok) return false;
+
+    // 2. Highly skewed distribution pushing Huffman depth > 15 inside bzip2
+    unsigned int n = 120000;
+    unsigned char* sk = malloc(n);
+    rngState = 987654;
+    for (unsigned int i = 0; i < n; i++) {
+        unsigned int r = rng() % 1000;
+        if (r < 700)
+            sk[i] = 'e';
+        else if (r < 850)
+            sk[i] = 't';
+        else if (r < 930)
+            sk[i] = 'a';
+        else if (r < 970)
+            sk[i] = 'o';
+        else
+            sk[i] = (unsigned char)(rng() % 256);
+    }
+    ok = bzipBlockRoundTrip(sk, n);
+    free(sk);
+    return ok;
+}
+
+static bool bzipDecCorruptedHeaders(void) {
+    const char* msg =
+        "Payload for bzip2 header corruption validation! AAAAAAAAAA    ";
+    unsigned char* comp = NULL;
+    unsigned int compN = 0;
+    EXPECT(bzip2CompressBlock((unsigned char*)msg, (unsigned int)strlen(msg),
+                              &comp, &compN) == success);
+
+    unsigned char* work = malloc(compN);
+    unsigned char* decomp = NULL;
+    unsigned int decompN = 0;
+
+    // 1. rle1Size == 0 with origSize > 0 -> corruptedData
+    memcpy(work, comp, compN);
+    bzip2Header hdr;
+    memcpy(&hdr, work, sizeof(bzip2Header));
+    hdr.rle1Size = 0;
+    memcpy(work, &hdr, sizeof(bzip2Header));
+    EXPECT(bzip2DecompressBlock(work, compN, &decomp, &decompN) ==
+           corruptedData);
+    EXPECT(decomp == NULL && decompN == 0);
+
+    // 2. rle2Size == 0 with origSize > 0 -> corruptedData
+    memcpy(work, comp, compN);
+    memcpy(&hdr, work, sizeof(bzip2Header));
+    hdr.rle2Size = 0;
+    memcpy(work, &hdr, sizeof(bzip2Header));
+    EXPECT(bzip2DecompressBlock(work, compN, &decomp, &decompN) ==
+           corruptedData);
+    EXPECT(decomp == NULL && decompN == 0);
+
+    // 3. bwtIndex == 0 and bwtIndex > rle1Size -> corruptedData
+    memcpy(work, comp, compN);
+    memcpy(&hdr, work, sizeof(bzip2Header));
+    hdr.bwtIndex = 0;
+    memcpy(work, &hdr, sizeof(bzip2Header));
+    EXPECT(bzip2DecompressBlock(work, compN, &decomp, &decompN) ==
+           corruptedData);
+    hdr.bwtIndex = hdr.rle1Size + 1;
+    memcpy(work, &hdr, sizeof(bzip2Header));
+    EXPECT(bzip2DecompressBlock(work, compN, &decomp, &decompN) ==
+           corruptedData);
+    EXPECT(decomp == NULL && decompN == 0);
+
+    // 4. origSize smaller than decoded RLE1 stream (triggers !rle1Info.done)
+    memcpy(work, comp, compN);
+    memcpy(&hdr, work, sizeof(bzip2Header));
+    hdr.origSize -= 5;
+    memcpy(work, &hdr, sizeof(bzip2Header));
+    EXPECT(bzip2DecompressBlock(work, compN, &decomp, &decompN) ==
+           corruptedData);
+    EXPECT(decomp == NULL && decompN == 0);
+
+    // 5. origSize larger than decoded RLE1 stream -> corruptedData
+    memcpy(work, comp, compN);
+    memcpy(&hdr, work, sizeof(bzip2Header));
+    hdr.origSize += 5;
+    memcpy(work, &hdr, sizeof(bzip2Header));
+    EXPECT(bzip2DecompressBlock(work, compN, &decomp, &decompN) ==
+           corruptedData);
+    EXPECT(decomp == NULL && decompN == 0);
+
+    // 6. Empty inUseMap -> corruptedData
+    memcpy(work, comp, compN);
+    memcpy(&hdr, work, sizeof(bzip2Header));
+    memset(hdr.inUseMap, 0, IN_USE_MAP_SIZE);
+    memcpy(work, &hdr, sizeof(bzip2Header));
+    EXPECT(bzip2DecompressBlock(work, compN, &decomp, &decompN) ==
+           corruptedData);
+    EXPECT(decomp == NULL && decompN == 0);
+
+    // 7. Oversubscribed Huffman header embedded inside bzip2 block
+    memcpy(work, comp, compN);
+    memset(work + sizeof(bzip2Header), 1, HUFFMAN_HEADER);
+    EXPECT(bzip2DecompressBlock(work, compN, &decomp, &decompN) ==
+           corruptedData);
+    EXPECT(decomp == NULL && decompN == 0);
+
+    // 8. compressedSize == HUFFMAN_HEADER (0 payload bytes after Huffman header)
+    memcpy(work, comp, compN);
+    memcpy(&hdr, work, sizeof(bzip2Header));
+    hdr.compressedSize = HUFFMAN_HEADER;
+    memcpy(work, &hdr, sizeof(bzip2Header));
+    EXPECT(bzip2DecompressBlock(work, (unsigned int)sizeof(bzip2Header) +
+                                          HUFFMAN_HEADER,
+                                &decomp, &decompN) == corruptedData);
+    EXPECT(decomp == NULL && decompN == 0);
+
+    free(work);
+    free(comp);
+    return true;
+}
+
+static bool bzipRtCorpusAndFuzz(void) {
+    // 100 randomized structured/run blocks
+    unsigned char buf[2048];
+    rngState = 314159;
+    for (int t = 0; t < 100; t++) {
+        unsigned int n = 1 + (rng() % sizeof(buf));
+        unsigned int alpha = 1 + (rng() % 32);
+        fillRandomRuns(buf, n, alpha, 300);
+        if (!bzipBlockRoundTrip(buf, n)) {
+            printf("    fuzz case %d failed (n=%u)\n", t, n);
+            return false;
+        }
+    }
+
+    // Real corpus files
+    const char* files[] = {"test suites/paper1", "test suites/fields.c",
+                           "test suites/obj1"};
+    for (int f = 0; f < 3; f++) {
+        FILE* fp = fopen(files[f], "rb");
+        if (!fp) continue;
+        fseek(fp, 0, SEEK_END);
+        long sz = ftell(fp);
+        fseek(fp, 0, SEEK_SET);
+        unsigned char* data = malloc((size_t)sz);
+        size_t rd = fread(data, 1, (size_t)sz, fp);
+        fclose(fp);
+        bool ok = (rd == (size_t)sz) &&
+                  bzipBlockRoundTrip(data, (unsigned int)sz);
+        free(data);
+        if (!ok) {
+            printf("    corpus %s failed\n", files[f]);
+            return false;
+        }
+    }
+    return true;
+}
+
 // ============================================================================
 
 static const testEntry tests[] = {
@@ -463,6 +651,14 @@ static const testEntry tests[] = {
     {"Bzip2 decompress: truncated header -> corrupted", bzipDecTruncatedHeader},
     {"Bzip2 decompress: truncated payload -> corrupted",
      bzipDecTruncatedPayload},
+    {"Bzip2 block round trip: trailing runs & RLE1 boundaries",
+     bzipRtTrailingRunsAndBoundaries},
+    {"Bzip2 block round trip: uniform 256 & deep >15-bit Huffman",
+     bzipRtDeepHuffmanAndUniform256},
+    {"Bzip2 decompress: corrupted headers & embedded Huffman -> corrupted",
+     bzipDecCorruptedHeaders},
+    {"Bzip2 block round trip: 100 fuzz blocks + corpus files",
+     bzipRtCorpusAndFuzz},
 };
 
 int main(void) {

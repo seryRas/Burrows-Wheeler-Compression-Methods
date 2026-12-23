@@ -535,6 +535,185 @@ static bool testCustomCmRateConfig(void) {
     return true;
 }
 
+static bool testTrailingRunOfFourWithRle(void) {
+    // Earlier long run ensures RLE1 shrinks the block (enabling BZIP3_MODEL_RLE),
+    // while ending with runs of 3, 4, 5, 258, 259, 260, 263, 518 identical bytes
+    // (including spaces and 0x00, mirroring enwik9 block 150).
+    static const unsigned int tailLens[] = {3, 4, 5, 258, 259, 260, 263, 518};
+    unsigned char tailChars[] = {' ', 0x00, ESCAPE_BYTE, 0xFF};
+    for (unsigned int c = 0; c < sizeof(tailChars); c++) {
+        for (unsigned int i = 0; i < sizeof(tailLens) / sizeof(tailLens[0]);
+             i++) {
+            unsigned int tlen = tailLens[i];
+            unsigned int n = 120 + tlen;
+            unsigned char* d = malloc(n);
+            memset(d, 'A', 70);
+            for (unsigned int j = 70; j < 120; j++)
+                d[j] = (unsigned char)('a' + (j % 13));
+            memset(d + 120, tailChars[c], tlen);
+
+            unsigned char* comp = NULL;
+            unsigned int compN = 0;
+            EXPECT(bzip3CompressBlock(d, n, &comp, &compN, NULL) == success);
+
+            bzip3Header hdr;
+            memcpy(&hdr, comp, sizeof(bzip3Header));
+            EXPECT((hdr.model & BZIP3_MODEL_RLE) != 0);
+
+            unsigned char* dec = NULL;
+            unsigned int decN = 0;
+            errors st = bzip3DecompressBlock(comp, compN, &dec, &decN);
+            free(comp);
+            bool ok = (st == success && bytesMatch(dec, decN, d, n));
+            free(dec);
+            free(d);
+            if (!ok) {
+                printf("    failed RLE trailing char=0x%02X len=%u\n",
+                       tailChars[c], tlen);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool testCorruptedHeaderInvariants(void) {
+    unsigned char d[200];
+    memset(d, 'A', 100);
+    for (int i = 100; i < 196; i++) d[i] = (unsigned char)('a' + (i % 11));
+    memset(d + 196, ' ', 4);
+
+    unsigned char* comp = NULL;
+    unsigned int compN = 0;
+    EXPECT(bzip3CompressBlock(d, sizeof(d), &comp, &compN, NULL) == success);
+
+    unsigned char* work = malloc(compN);
+    unsigned char* dec = NULL;
+    unsigned int decN = 0;
+    bzip3Header hdr;
+
+    // 1. rleSize == 0 -> corruptedData
+    memcpy(work, comp, compN);
+    memcpy(&hdr, work, sizeof(bzip3Header));
+    hdr.rleSize = 0;
+    memcpy(work, &hdr, sizeof(bzip3Header));
+    EXPECT(bzip3DecompressBlock(work, compN, &dec, &decN) == corruptedData);
+    EXPECT(dec == NULL && decN == 0);
+
+    // 2. lzpSize == 0 -> corruptedData
+    memcpy(work, comp, compN);
+    memcpy(&hdr, work, sizeof(bzip3Header));
+    hdr.lzpSize = 0;
+    memcpy(work, &hdr, sizeof(bzip3Header));
+    EXPECT(bzip3DecompressBlock(work, compN, &dec, &decN) == corruptedData);
+    EXPECT(dec == NULL && decN == 0);
+
+    // 3. origSize smaller than decoded RLE1 output (leaves trailing bytes)
+    memcpy(work, comp, compN);
+    memcpy(&hdr, work, sizeof(bzip3Header));
+    hdr.origSize -= 10;
+    memcpy(work, &hdr, sizeof(bzip3Header));
+    EXPECT(bzip3DecompressBlock(work, compN, &dec, &decN) == corruptedData);
+    EXPECT(dec == NULL && decN == 0);
+
+    // 4. origSize larger than decoded RLE1 output -> corruptedData
+    memcpy(work, comp, compN);
+    memcpy(&hdr, work, sizeof(bzip3Header));
+    hdr.origSize += 10;
+    memcpy(work, &hdr, sizeof(bzip3Header));
+    EXPECT(bzip3DecompressBlock(work, compN, &dec, &decN) == corruptedData);
+    EXPECT(dec == NULL && decN == 0);
+
+    // 5. Raw block (model == 0) with compressedSize != origSize -> corruptedData
+    bzip3Header rawHdr = {0};
+    rawHdr.origSize = 20;
+    rawHdr.rleSize = 20;
+    rawHdr.lzpSize = 20;
+    rawHdr.compressedSize = 10;
+    unsigned char rawBuf[sizeof(bzip3Header) + 10] = {0};
+    memcpy(rawBuf, &rawHdr, sizeof(bzip3Header));
+    EXPECT(bzip3DecompressBlock(rawBuf, sizeof(rawBuf), &dec, &decN) ==
+           corruptedData);
+    EXPECT(dec == NULL && decN == 0);
+
+    // 6. !(model & RLE) with rleSize != origSize -> corruptedData
+    rawHdr.rleSize = 19;
+    rawHdr.compressedSize = 20;
+    unsigned char badRle[sizeof(bzip3Header) + 20] = {0};
+    memcpy(badRle, &rawHdr, sizeof(bzip3Header));
+    EXPECT(bzip3DecompressBlock(badRle, sizeof(badRle), &dec, &decN) ==
+           corruptedData);
+    EXPECT(dec == NULL && decN == 0);
+
+    free(work);
+    free(comp);
+    return true;
+}
+
+static bool testCorpusAndFuzzBlocks(void) {
+    // 60 randomized structured/run blocks including ESCAPE_BYTE & trailing runs
+    unsigned char buf[2048];
+    rngState = 271828;
+    for (int t = 0; t < 60; t++) {
+        unsigned int n = 1 + (rng() % sizeof(buf));
+        unsigned int alpha = 1 + (rng() % 24);
+        fillRandomRuns(buf, n, alpha, 300);
+        // Inject ESCAPE_BYTEs and occasional trailing runs of 4
+        if (n >= 8 && (t % 3 == 0)) {
+            memset(buf + n - 4, (unsigned char)(t % 2 ? ' ' : ESCAPE_BYTE), 4);
+        }
+        unsigned char* comp = NULL;
+        unsigned int compN = 0;
+        if (bzip3CompressBlock(buf, n, &comp, &compN, NULL) != success) {
+            free(comp);
+            return false;
+        }
+        unsigned char* dec = NULL;
+        unsigned int decN = 0;
+        errors st = bzip3DecompressBlock(comp, compN, &dec, &decN);
+        free(comp);
+        bool ok = (st == success && bytesMatch(dec, decN, buf, n));
+        free(dec);
+        if (!ok) {
+            printf("    fuzz case %d failed (n=%u)\n", t, n);
+            return false;
+        }
+    }
+
+    // Real corpus files
+    const char* files[] = {"test suites/paper1", "test suites/fields.c",
+                           "test suites/obj1"};
+    for (int f = 0; f < 3; f++) {
+        FILE* fp = fopen(files[f], "rb");
+        if (!fp) continue;
+        fseek(fp, 0, SEEK_END);
+        long sz = ftell(fp);
+        fseek(fp, 0, SEEK_SET);
+        unsigned char* data = malloc((size_t)sz);
+        size_t rd = fread(data, 1, (size_t)sz, fp);
+        fclose(fp);
+        unsigned char* comp = NULL;
+        unsigned int compN = 0;
+        bool ok = (rd == (size_t)sz) &&
+                  bzip3CompressBlock(data, (unsigned int)sz, &comp, &compN,
+                                     NULL) == success;
+        unsigned char* dec = NULL;
+        unsigned int decN = 0;
+        if (ok) {
+            ok = bzip3DecompressBlock(comp, compN, &dec, &decN) == success &&
+                 bytesMatch(dec, decN, data, (unsigned int)sz);
+        }
+        free(comp);
+        free(dec);
+        free(data);
+        if (!ok) {
+            printf("    corpus %s failed\n", files[f]);
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool testInvalidConfig(void) {
     unsigned char d[] = "hello world";
     unsigned char* comp = NULL;
@@ -579,6 +758,12 @@ int main(void) {
         {"Bzip3 block: alternating 0x00/0xFF", testAlternating00FF},
         {"Bzip3 block: 50k zero bytes", test50kZeros},
         {"Bzip3 block: 100k random runs", test100kRandomRuns},
+        {"Bzip3 block: RLE enabled + trailing run of 4",
+         testTrailingRunOfFourWithRle},
+        {"Bzip3 decompress: corrupted header invariants -> corrupted",
+         testCorruptedHeaderInvariants},
+        {"Bzip3 block: 60 fuzz blocks + corpus files",
+         testCorpusAndFuzzBlocks},
         {"Bzip3 decompress: truncated header -> corrupted",
          testTruncatedHeader},
         {"Bzip3 decompress: truncated payload -> corrupted",

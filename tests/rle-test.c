@@ -391,6 +391,108 @@ static bool rle1DecZeroLengthByte(void) {
     return ok;
 }
 
+static bool rle1DecTrailingRunOfFourExactChunk(void) {
+    unsigned char enc[] = {'A', 'A', 'A', 'A', 0};
+    RLE1info info;
+    RLE1infoInit(&info, enc, 5);
+    unsigned char* out = NULL;
+    unsigned int outN = 0;
+
+    EXPECT(RLE1decode(&info, &out, &outN, 4) == success);
+    EXPECT(outN == 4);
+    EXPECT(memcmp(out, "AAAA", 4) == 0);
+    EXPECT(info.done);
+    EXPECT(info.remainingSize == 0);
+    free(out);
+    return true;
+}
+
+static bool rle1DecChunkZero(void) {
+    unsigned char enc[] = {'A', 'B', 'C'};
+    RLE1info info;
+    RLE1infoInit(&info, enc, 3);
+    unsigned char* out = (unsigned char*)1;
+    unsigned int outN = 99;
+    EXPECT(RLE1decode(&info, &out, &outN, 0) == success);
+    EXPECT(out == NULL && outN == 0);
+    EXPECT(!info.done && info.remainingSize == 3);
+    return true;
+}
+
+static bool rle1DecMissingLengthByteExactChunk(void) {
+    unsigned char enc[] = {'A', 'A', 'A', 'A'};
+    RLE1info info;
+    RLE1infoInit(&info, enc, 4);
+    unsigned char* out = NULL;
+    unsigned int outN = 0;
+    EXPECT(RLE1decode(&info, &out, &outN, 4) == corruptedData);
+    EXPECT(out == NULL && outN == 0);
+
+    RLE1infoInit(&info, enc, 4);
+    EXPECT(RLE1decode(&info, &out, &outN, 64) == corruptedData);
+    EXPECT(out == NULL && outN == 0);
+    return true;
+}
+
+static bool rle1DecSingleCallDoneBoundaries(void) {
+    // Verify single-call exact-origSize decode (how bzip2/bzip3 call RLE1decode)
+    // sets info.done == true across every run boundary, including trailing runs
+    // of 4, 259, 263 (259 + 4), and 0x00 runs.
+    static const unsigned int lens[] = {1,   2,   3,   4,   5,   8,   258,
+                                        259, 260, 262, 263, 264, 518, 522};
+    unsigned char syms[] = {0x00, ' ', 'A', 0xFF};
+    for (unsigned int s = 0; s < sizeof(syms); s++) {
+        for (unsigned int i = 0; i < sizeof(lens) / sizeof(lens[0]); i++) {
+            unsigned int n = lens[i];
+            unsigned char* in = makeRun(syms[s], n);
+            unsigned char* enc = NULL;
+            unsigned int encN = 0;
+            EXPECT(RLE1encode(in, n, &enc, &encN, NULL) == success);
+
+            RLE1info info;
+            RLE1infoInit(&info, enc, encN);
+            unsigned char* dec = NULL;
+            unsigned int decN = 0;
+            errors st = RLE1decode(&info, &dec, &decN, n);
+            bool ok = (st == success && info.done && info.remainingSize == 0 &&
+                       bytesMatch(dec, decN, in, n));
+            free(in);
+            free(enc);
+            free(dec);
+            if (!ok) {
+                printf("    single-call failed: sym=0x%02X len=%u\n", syms[s],
+                       n);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool rle1DecMixedTrailingRunOfFour(void) {
+    // Run of 0x00 bytes + mixed literals + trailing 4 spaces (exact enwik9 block 150 pattern)
+    unsigned char in[128];
+    memset(in, 0x00, 40);
+    for (int i = 40; i < 124; i++) in[i] = (unsigned char)('a' + (i % 19));
+    memset(in + 124, ' ', 4);
+
+    unsigned char* enc = NULL;
+    unsigned int encN = 0;
+    EXPECT(RLE1encode(in, sizeof(in), &enc, &encN, NULL) == success);
+    EXPECT(encN < sizeof(in));
+
+    RLE1info info;
+    RLE1infoInit(&info, enc, encN);
+    unsigned char* dec = NULL;
+    unsigned int decN = 0;
+    EXPECT(RLE1decode(&info, &dec, &decN, sizeof(in)) == success);
+    EXPECT(info.done && info.remainingSize == 0);
+    bool ok = bytesMatch(dec, decN, in, sizeof(in));
+    free(enc);
+    free(dec);
+    return ok;
+}
+
 static bool rle1DecReinitBetweenBlocks(void) {
     unsigned char block1[] = {'B', 'A', 'A', 'A'};
     unsigned char block2[] = {'A', 'A', 'C'};
@@ -631,6 +733,40 @@ static bool rle2RtAllZeros(void) {
     return ok;
 }
 
+static bool rle2EncEmptyAndFreqMap(void) {
+    unsigned int freq[ALPHABET_SIZE] = {0};
+    unsigned char* out = NULL;
+    unsigned int outN = 0;
+    EXPECT(RLE2encode(NULL, 0, &out, &outN, freq) == success);
+    EXPECT(outN == 2 && out[0] == 0 && out[1] == 0);
+    EXPECT(freq[0] == 2);
+    for (int i = 1; i < ALPHABET_SIZE; i++) EXPECT(freq[i] == 0);
+    free(out);
+
+    // Non-empty input: freqMap must match exact byte counts in RLE2 output
+    unsigned int n = 20000;
+    unsigned char* in = malloc(n);
+    fillRandomRuns(in, n, 8, 400);
+    memset(freq, 0, sizeof(freq));
+    EXPECT(RLE2encode(in, n, &out, &outN, freq) == success);
+
+    unsigned int actualFreq[ALPHABET_SIZE] = {0};
+    for (unsigned int i = 0; i < outN; i++) actualFreq[out[i]]++;
+    bool ok = (memcmp(freq, actualFreq, sizeof(freq)) == 0);
+    free(in);
+    free(out);
+    return ok;
+}
+
+static bool rle2DecEmptyAndShortStream(void) {
+    // Empty input when expecting >0 bytes -> corrupted
+    EXPECT(rle2DecodeExpectError((const unsigned char*)"", 0, 5));
+    // Valid EOB reached early (decoded fewer bytes than expected) -> corrupted
+    const unsigned char shortEob[] = {1, 2, 0, 0};
+    EXPECT(rle2DecodeExpectError(shortEob, sizeof(shortEob), 5));
+    return true;
+}
+
 // ============================================================================
 
 static const testEntry tests[] = {
@@ -661,6 +797,15 @@ static const testEntry tests[] = {
      rle1DecPauseBeforeLengthByte},
     {"RLE1decode: pending run spans chunks", rle1DecPendingRunAcrossChunks},
     {"RLE1decode: length byte 0", rle1DecZeroLengthByte},
+    {"RLE1decode: trailing run of 4 exact chunk",
+     rle1DecTrailingRunOfFourExactChunk},
+    {"RLE1decode: chunk size 0", rle1DecChunkZero},
+    {"RLE1decode: missing length byte at exact chunk -> corrupted",
+     rle1DecMissingLengthByteExactChunk},
+    {"RLE1decode: single-call done across all run boundaries",
+     rle1DecSingleCallDoneBoundaries},
+    {"RLE1decode: mixed data + trailing run of 4 (single call)",
+     rle1DecMixedTrailingRunOfFour},
     {"RLE1decode: re-init between blocks", rle1DecReinitBetweenBlocks},
     {"RLE1 round trip: single byte", rle1RtSingle},
     {"RLE1 round trip: run length boundaries", rle1RtRunBoundaries},
@@ -688,6 +833,10 @@ static const testEntry tests[] = {
     {"RLE2decode: literal overflow -> corrupted", rle2DecLiteralOverflow},
     {"RLE2 round trip: MTF-like data", rle2RtRandomWithZeros},
     {"RLE2 round trip: 100k zeros", rle2RtAllZeros},
+    {"RLE2encode: empty input and exact freqMap verification",
+     rle2EncEmptyAndFreqMap},
+    {"RLE2decode: empty input / early EOB -> corrupted",
+     rle2DecEmptyAndShortStream},
 };
 
 int main(void) {
