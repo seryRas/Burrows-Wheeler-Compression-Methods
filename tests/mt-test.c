@@ -251,6 +251,8 @@ static bool testBzip2CliParsing(void) {
     EXPECT(parseBzip2Cli(4, e3, &args) == configError);
     char* e4[] = {"bzip2", "-j", "abc", "file.bin"};
     EXPECT(parseBzip2Cli(4, e4, &args) == configError);
+    char* e4b[] = {"bzip2", "-j", "1025", "file.bin"};
+    EXPECT(parseBzip2Cli(4, e4b, &args) == configError);
     char* e5[] = {"bzip2", "-j"};
     EXPECT(parseBzip2Cli(2, e5, &args) == configError);
     char* e6[] = {"bzip2", "file.bin", "0"};
@@ -289,6 +291,8 @@ static bool testBzip3CliParsing(void) {
     EXPECT(parseBzip3Cli(4, e1, &args) == configError);
     char* e2[] = {"bzip3", "-j", "xyz", "f"};
     EXPECT(parseBzip3Cli(4, e2, &args) == configError);
+    char* e2b[] = {"bzip3", "-j", "1025", "f"};
+    EXPECT(parseBzip3Cli(4, e2b, &args) == configError);
     char* e3[] = {"bzip3", "f", "-5"};
     EXPECT(parseBzip3Cli(3, e3, &args) == configError);
     char* e4[] = {"bzip3", "f", "999999999999"};

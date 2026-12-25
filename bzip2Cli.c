@@ -24,8 +24,8 @@ static errors parseThreadAmount(const char* valStr,
     char* endptr = NULL;
     long long parsed = strtoll(valStr, &endptr, 10);
     if (errno != 0 || endptr == valStr || *endptr != '\0' || parsed <= 0 ||
-        parsed > INT_MAX) {
-        fprintf(stderr, "Invalid thread count '%s'. Must be > 0.\n", valStr);
+        parsed > 1024) {
+        fprintf(stderr, "Invalid thread count '%s'. Must be 1-1024.\n", valStr);
         return configError;
     }
 

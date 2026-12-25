@@ -354,7 +354,11 @@ static errors runCompression(const char* filePath, unsigned int blockSize,
                              const bzip3Config* config,
                              unsigned int threadAmount) {
     char outPath[MAX_PATH_LEN];
-    snprintf(outPath, sizeof(outPath), "%s.bz3", filePath);
+    int pathLen = snprintf(outPath, sizeof(outPath), "%s.bz3", filePath);
+    if (pathLen < 0 || (size_t)pathLen >= sizeof(outPath)) {
+        return cleanupRun(fileErr, NULL, NULL, NULL,
+                          "Output path too long for: %s\n", filePath);
+    }
 
     FILE* inputFile = fopen(filePath, "rb");
     if (!inputFile) {
@@ -372,9 +376,9 @@ static errors runCompression(const char* filePath, unsigned int blockSize,
     unsigned int slotCount = numThreads * SLOT_BUFFER_MULTIPLIER;
 
     WriteQueue queue;
-    errors qStatus = initWriteQueue(&queue, slotCount, outputFile,
-                                    totalOrigBytes, totalCompBytes,
-                                    "Compression");
+    errors qStatus =
+        initWriteQueue(&queue, slotCount, outputFile, totalOrigBytes,
+                       totalCompBytes, "Compression");
     if (qStatus != success) {
         return cleanupRun(qStatus, inputFile, outputFile, NULL, NULL);
     }
@@ -408,8 +412,9 @@ static errors runCompression(const char* filePath, unsigned int blockSize,
             if (!inBuf) {
                 inBuf = malloc(blockSize);
                 if (!inBuf) {
-                    recordError(&queue, mallocErr,
-                                "Error: Out of memory allocating input buffer\n");
+                    recordError(
+                        &queue, mallocErr,
+                        "Error: Out of memory allocating input buffer\n");
                     omp_unset_lock(&readLock);
                     break;
                 }
@@ -417,8 +422,7 @@ static errors runCompression(const char* filePath, unsigned int blockSize,
 
             size_t bytesRead = fread(inBuf, 1, blockSize, inputFile);
             if (ferror(inputFile)) {
-                recordError(&queue, fileErr,
-                            "Error reading from input file\n");
+                recordError(&queue, fileErr, "Error reading from input file\n");
                 eof = true;
                 omp_unset_lock(&readLock);
                 break;
@@ -438,8 +442,8 @@ static errors runCompression(const char* filePath, unsigned int blockSize,
 
             unsigned char* outBuf = NULL;
             unsigned int outSize = 0;
-            errors status = bzip3CompressBlock(inBuf, myInSize, &outBuf,
-                                               &outSize, config);
+            errors status =
+                bzip3CompressBlock(inBuf, myInSize, &outBuf, &outSize, config);
 
             submitAndDrainSlot(&queue, myBlockId, outBuf, outSize, myInSize,
                                status);
@@ -477,17 +481,27 @@ static errors runDecompression(const char* filePath,
                                unsigned int threadAmount) {
     char outPath[MAX_PATH_LEN];
     size_t len = strlen(filePath);
+    int pathLen = 0;
     if (len > 4 && strcmp(filePath + len - 4, ".bz3") == 0) {
         size_t baseLen = len - 4;
-        snprintf(outPath, sizeof(outPath), "%.*s", (int)baseLen, filePath);
+        pathLen =
+            snprintf(outPath, sizeof(outPath), "%.*s", (int)baseLen, filePath);
+        if (pathLen < 0 || (size_t)pathLen >= sizeof(outPath)) {
+            return cleanupRun(fileErr, NULL, NULL, NULL,
+                              "Output path too long for: %s\n", filePath);
+        }
         FILE* check = fopen(outPath, "rb");
         if (check) {
             fclose(check);
-            snprintf(outPath, sizeof(outPath), "%.*s.out", (int)baseLen,
-                     filePath);
+            pathLen = snprintf(outPath, MAX_PATH_LEN, "%.*s.out", (int)baseLen,
+                               filePath);
         }
     } else {
-        snprintf(outPath, sizeof(outPath), "%s.out", filePath);
+        pathLen = snprintf(outPath, sizeof(outPath), "%s.out", filePath);
+    }
+    if (pathLen < 0 || (size_t)pathLen >= sizeof(outPath)) {
+        return cleanupRun(fileErr, NULL, NULL, NULL,
+                          "Output path too long for: %s\n", filePath);
     }
 
     FILE* inputFile = fopen(filePath, "rb");
@@ -506,9 +520,9 @@ static errors runDecompression(const char* filePath,
     unsigned int slotCount = numThreads * SLOT_BUFFER_MULTIPLIER;
 
     WriteQueue queue;
-    errors qStatus = initWriteQueue(&queue, slotCount, outputFile,
-                                    totalCompBytes, totalOrigBytes,
-                                    "Decompression");
+    errors qStatus =
+        initWriteQueue(&queue, slotCount, outputFile, totalCompBytes,
+                       totalOrigBytes, "Decompression");
     if (qStatus != success) {
         return cleanupRun(qStatus, inputFile, outputFile, NULL, NULL);
     }
@@ -542,8 +556,7 @@ static errors runDecompression(const char* filePath,
             size_t headerRead =
                 fread(&header, 1, sizeof(bzip3Header), inputFile);
             if (ferror(inputFile)) {
-                recordError(&queue, fileErr,
-                            "Error reading from input file\n");
+                recordError(&queue, fileErr, "Error reading from input file\n");
                 eof = true;
                 omp_unset_lock(&readLock);
                 break;
@@ -591,8 +604,7 @@ static errors runDecompression(const char* filePath,
                                        header.compressedSize, inputFile);
             if (ferror(inputFile)) {
                 free(blockBuffer);
-                recordError(&queue, fileErr,
-                            "Error reading from input file\n");
+                recordError(&queue, fileErr, "Error reading from input file\n");
                 eof = true;
                 omp_unset_lock(&readLock);
                 break;

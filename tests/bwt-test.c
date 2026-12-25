@@ -957,6 +957,269 @@ testResult periodicAndFuzzOracleTest() {
     return pass;
 }
 
+testResult inputImmutabilityTest() {
+    const char* name = "Input buffer immutability (transform & retransform)";
+    unsigned char orig[257];
+    unsigned char origCopy[257];
+    unsigned char bwt[257];
+    unsigned char bwtCopy[257];
+    unsigned char restored[257];
+    unsigned int rng = 0x55AA1234u;
+    for (unsigned int i = 0; i < sizeof(orig); i++) {
+        rng = rng * 1103515245u + 12345u;
+        orig[i] = (unsigned char)(rng >> 16);
+    }
+    memcpy(origCopy, orig, sizeof(orig));
+
+    unsigned int bwtIndex = 0;
+    if (bwtTransform(orig, sizeof(orig), bwt, &bwtIndex) != success ||
+        memcmp(orig, origCopy, sizeof(orig)) != 0) {
+        fprintf(stdout, "FAIL: %s (bwtTransform modified input)\n", name);
+        return fail;
+    }
+
+    memcpy(bwtCopy, bwt, sizeof(bwt));
+    if (bwtRetransform(bwt, sizeof(bwt), restored, bwtIndex) != success ||
+        memcmp(bwt, bwtCopy, sizeof(bwt)) != 0 ||
+        memcmp(restored, origCopy, sizeof(orig)) != 0) {
+        fprintf(stdout, "FAIL: %s (bwtRetransform modified input)\n", name);
+        return fail;
+    }
+
+    fprintf(stdout, "PASS: %s\n", name);
+    return pass;
+}
+
+testResult allSingleAndBoundaryPairTest() {
+    const char* name =
+        "All 256 single bytes & signed/unsigned 2-byte pairs (oracle)";
+    for (unsigned int c = 0; c < 256; c++) {
+        unsigned char in[1] = {(unsigned char)c};
+        unsigned char out[1] = {0};
+        unsigned char dec[1] = {0};
+        unsigned int idx = 0;
+        if (bwtTransform(in, 1, out, &idx) != success || out[0] != in[0] ||
+            idx != 1 || bwtRetransform(out, 1, dec, idx) != success ||
+            dec[0] != in[0]) {
+            fprintf(stdout, "FAIL: %s (single byte 0x%02X)\n", name, c);
+            return fail;
+        }
+    }
+
+    const unsigned char vals[] = {0x00, 0x01, 0x7F, 0x80, 0xFE, 0xFF};
+    for (size_t a = 0; a < sizeof(vals); a++) {
+        for (size_t b = 0; b < sizeof(vals); b++) {
+            unsigned char pair[2] = {vals[a], vals[b]};
+            if (verifyAgainstOracle(name, pair, 2, true) != pass) return fail;
+        }
+    }
+
+    fprintf(stdout, "PASS: %s\n", name);
+    return pass;
+}
+
+testResult sizeTooBigTest() {
+    const char* name = "sizeTooBig guard for inputSize == UINT_MAX";
+    unsigned char dummy[1] = {0};
+    unsigned int idx = 0;
+    if (bwtTransform(dummy, UINT_MAX, dummy, &idx) != sizeTooBig ||
+        bwtRetransform(dummy, UINT_MAX, dummy, 1) != sizeTooBig) {
+        fprintf(stdout, "FAIL: %s\n", name);
+        return fail;
+    }
+    fprintf(stdout, "PASS: %s\n", name);
+    return pass;
+}
+
+testResult corruptedRetransformCycleTest() {
+    const char* name = "Retransform invalid BWT cycle -> corruptedData";
+    unsigned char out[16];
+
+    unsigned char bad1[] = "ba";
+    if (bwtRetransform(bad1, 2, out, 2) != corruptedData) {
+        fprintf(stdout, "FAIL: %s (ba idx=2)\n", name);
+        return fail;
+    }
+
+    unsigned char bad2[] = "ab";
+    if (bwtRetransform(bad2, 2, out, 1) != corruptedData) {
+        fprintf(stdout, "FAIL: %s (ab idx=1)\n", name);
+        return fail;
+    }
+
+    unsigned char atda[] = "atda";
+    unsigned int badIdxs[] = {1, 2, 4};
+    for (size_t i = 0; i < 3; i++) {
+        if (bwtRetransform(atda, 4, out, badIdxs[i]) != corruptedData) {
+            fprintf(stdout, "FAIL: %s (atda idx=%u)\n", name, badIdxs[i]);
+            return fail;
+        }
+    }
+
+    unsigned char aaa[] = "aaaaaa";
+    for (unsigned int idx = 1; idx <= 5; idx++) {
+        if (bwtRetransform(aaa, 6, out, idx) != corruptedData) {
+            fprintf(stdout, "FAIL: %s (aaaaaa idx=%u)\n", name, idx);
+            return fail;
+        }
+    }
+
+    fprintf(stdout, "PASS: %s\n", name);
+    return pass;
+}
+
+testResult longEqualAndNearEqualLmsTest() {
+    const char* name =
+        "Long equal & last-byte-differing LMS substrings (oracle)";
+    unsigned char buf[700];
+    unsigned int p = 0;
+    unsigned char body[150];
+    body[0] = 10;
+    for (unsigned int i = 1; i < 149; i++)
+        body[i] = (unsigned char)(20u + (i % 40u));
+    body[149] = 200;
+
+    buf[p++] = 250;
+    memcpy(buf + p, body, sizeof(body));
+    p += sizeof(body);
+
+    buf[p++] = 250;
+    memcpy(buf + p, body, sizeof(body));
+    p += sizeof(body);
+
+    buf[p++] = 250;
+    memcpy(buf + p, body, sizeof(body));
+    buf[p + sizeof(body) - 1] = 201;
+    p += sizeof(body);
+
+    buf[p++] = 250;
+    memcpy(buf + p, body, sizeof(body) - 1);
+    p += sizeof(body) - 1;
+
+    return verifyAgainstOracle(name, buf, p, false);
+}
+
+testResult recursiveMonotonicLmsCountOneTest() {
+    const char* name = "Recursive SA-IS with lmsCount == 1 at level 2 (oracle)";
+    unsigned char buf[300];
+    unsigned int p = 0;
+    for (int v = 50; v >= 10; v -= 5) {
+        for (int rep = 0; rep < 2; rep++) {
+            buf[p++] = 250;
+            buf[p++] = (unsigned char)v;
+            buf[p++] = (unsigned char)(v + 1);
+        }
+    }
+    if (verifyAgainstOracle(name, buf, p, true) != pass) return fail;
+
+    p = 0;
+    for (int v = 10; v <= 50; v += 5) {
+        for (int rep = 0; rep < 2; rep++) {
+            buf[p++] = 250;
+            buf[p++] = (unsigned char)v;
+            buf[p++] = (unsigned char)(v + 1);
+        }
+    }
+    if (verifyAgainstOracle(name, buf, p, true) != pass) return fail;
+
+    fprintf(stdout, "PASS: %s\n", name);
+    return pass;
+}
+
+testResult exactFreeSpaceTierBoundariesTest() {
+    const char* name =
+        "Recursive SA-IS exact Tier 1/2/3 freeSpace cutoffs (oracle)";
+    const unsigned int blocks = 120;
+    const unsigned int sz = blocks * 3;
+    unsigned char* buf = malloc(sz);
+    if (!buf) return error;
+
+    unsigned int uniques[] = {2, 57, 58, 59, 60, 61, 117, 118, 119};
+    for (size_t u = 0; u < sizeof(uniques) / sizeof(uniques[0]); u++) {
+        unsigned int k = uniques[u];
+        for (unsigned int b = 0; b < blocks; b++) {
+            unsigned int id = b % k;
+            buf[b * 3] = 250;
+            buf[b * 3 + 1] = (unsigned char)(1u + (id / 12u));
+            buf[b * 3 + 2] = (unsigned char)(20u + (id % 12u) + (id / 12u));
+        }
+        if (verifyAgainstOracle(name, buf, sz, true) != pass) {
+            free(buf);
+            return fail;
+        }
+    }
+    free(buf);
+    fprintf(stdout, "PASS: %s\n", name);
+    return pass;
+}
+
+static void genDeBruijnBinary(int k, unsigned char* out) {
+    unsigned int n = 1u << k;
+    unsigned int mask = n - 1u;
+    unsigned char* seen = calloc(n, 1);
+    unsigned int pos = 0;
+    for (int i = 0; i < k - 1; i++) out[pos++] = 0;
+    unsigned int cur = 0;
+    while (pos < n) {
+        unsigned int next1 = ((cur << 1) | 1u) & mask;
+        unsigned int next0 = (cur << 1) & mask;
+        if (!seen[next1]) {
+            seen[next1] = 1;
+            out[pos++] = 1;
+            cur = next1;
+        } else {
+            seen[next0] = 1;
+            out[pos++] = 0;
+            cur = next0;
+        }
+    }
+    free(seen);
+}
+
+testResult deBruijnAndPalindromeOracleTest() {
+    const char* name = "De Bruijn B(2,10) & palindromes (oracle)";
+    unsigned char db[1024];
+    genDeBruijnBinary(10, db);
+    if (verifyAgainstOracle(name, db, 1024, true) != pass) return fail;
+
+    unsigned char pal[513];
+    unsigned int rng = 0xABCDEF01u;
+    for (unsigned int i = 0; i <= 256; i++) {
+        rng = rng * 1103515245u + 12345u;
+        unsigned char c = (unsigned char)((rng >> 16) % 7u);
+        pal[i] = c;
+        pal[512 - i] = c;
+    }
+    if (verifyAgainstOracle(name, pal, 513, true) != pass) return fail;
+    if (verifyAgainstOracle(name, pal, 512, true) != pass) return fail;
+
+    fprintf(stdout, "PASS: %s\n", name);
+    return pass;
+}
+
+testResult allSameBoundaryBytesAndLengthsTest() {
+    const char* name = "All-same 0x00 and 0xFF across lengths 1..35 & 4096";
+    unsigned char vals[] = {0x00, 0xFF};
+    unsigned char buf[4096];
+    unsigned char bwt[4096];
+    unsigned char dec[4096];
+    for (int v = 0; v < 2; v++) {
+        memset(buf, vals[v], sizeof(buf));
+        for (unsigned int len = 1; len <= 35; len++) {
+            if (verifyAgainstOracle(name, buf, len, true) != pass) return fail;
+        }
+        unsigned int idx = 0;
+        if (bwtTransform(buf, 4096, bwt, &idx) != success || idx != 4096 ||
+            bwtRetransform(bwt, 4096, dec, idx) != success ||
+            memcmp(buf, dec, 4096) != 0) {
+            fprintf(stdout, "FAIL: %s (len 4096 val 0x%02X)\n", name, vals[v]);
+            return fail;
+        }
+    }
+    fprintf(stdout, "PASS: %s\n", name);
+    return pass;
+}
+
 int main() {
     int counter[3] = {0};
     counter[transformationTest()]++;
@@ -995,6 +1258,15 @@ int main() {
     counter[exhaustiveTernarySmallTest()]++;
     counter[all256StructuredPatternsTest()]++;
     counter[periodicAndFuzzOracleTest()]++;
+    counter[inputImmutabilityTest()]++;
+    counter[allSingleAndBoundaryPairTest()]++;
+    counter[sizeTooBigTest()]++;
+    counter[corruptedRetransformCycleTest()]++;
+    counter[longEqualAndNearEqualLmsTest()]++;
+    counter[recursiveMonotonicLmsCountOneTest()]++;
+    counter[exactFreeSpaceTierBoundariesTest()]++;
+    counter[deBruijnAndPalindromeOracleTest()]++;
+    counter[allSameBoundaryBytesAndLengthsTest()]++;
 
     fprintf(stdout, "Tests completed, PASSES: %i, FAILS: %i, ERRORS:%i\n",
             counter[pass], counter[fail], counter[error]);

@@ -65,7 +65,7 @@ errors LZPencode(unsigned char* input, unsigned char* output,
 
         if (position != 0) {
             unsigned int matchingCount = 0;
-            while (index + matchingCount < inputSize &&
+            while (matchingCount < inputSize - index &&
                    input[position + matchingCount] ==
                        input[index + matchingCount]) {
                 matchingCount++;

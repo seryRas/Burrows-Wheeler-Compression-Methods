@@ -4,9 +4,13 @@
 #include <stdlib.h>
 
 unsigned int resolveThreadAmount(unsigned int requested) {
-    if (requested > 0) return requested;
-    int maxThreads = omp_get_max_threads();
-    return maxThreads > 0 ? (unsigned int)maxThreads : 1;
+    unsigned int threads = requested;
+    if (threads == 0) {
+        int maxThreads = omp_get_max_threads();
+        threads = maxThreads > 0 ? (unsigned int)maxThreads : 1;
+    }
+    if (threads > MAX_THREAD_AMOUNT) threads = MAX_THREAD_AMOUNT;
+    return threads;
 }
 
 errors initWriteQueue(WriteQueue* q, unsigned int slotCount, FILE* outputFile,

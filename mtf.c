@@ -4,6 +4,7 @@
 errors MTFencode(unsigned char* input, unsigned int inputSize,
                  unsigned char* output, unsigned char* dictionary,
                  unsigned int dictionarySize) {
+    if (dictionarySize > 256u) return configError;
     unsigned int index = 0;
     while (index < inputSize) {
         unsigned int i = 0;
@@ -27,6 +28,7 @@ errors MTFencode(unsigned char* input, unsigned int inputSize,
 errors MTFdecode(unsigned char* input, unsigned int inputSize,
                  unsigned char* output, unsigned char* dictionary,
                  unsigned int dictionarySize) {
+    if (dictionarySize > 256u) return configError;
     unsigned int index = 0;
     while (index < inputSize) {
         unsigned int i = input[index];

@@ -8,6 +8,7 @@
 #include "errors.h"
 
 #define SLOT_BUFFER_MULTIPLIER 2
+#define MAX_THREAD_AMOUNT 1024u
 
 typedef struct {
     unsigned char* output;

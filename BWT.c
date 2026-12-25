@@ -619,6 +619,11 @@ errors bwtRetransform(unsigned char* input, unsigned int inputSize,
         output[i] = input[currPacked];
         unsigned int nextRow = lf[currPacked];
 
+        if ((i > 0 && nextRow == bwtIndex) || (i == 0 && nextRow != bwtIndex)) {
+            free(lf);
+            return corruptedData;
+        }
+
         if (nextRow < bwtIndex) {
             currPacked = nextRow;
         } else if (nextRow > bwtIndex) {

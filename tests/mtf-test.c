@@ -166,6 +166,11 @@ static bool mtfDecBoundary255With255Dict(void) {
     const unsigned char in[] = {254, 255};
     unsigned char out[2];
     EXPECT(MTFdecode((unsigned char*)in, 2, out, dict, 255) == corruptedData);
+
+    // dictionarySize > 256 -> configError
+    unsigned char bigDict[257] = {0};
+    EXPECT(MTFencode((unsigned char*)in, 2, out, bigDict, 257) == configError);
+    EXPECT(MTFdecode((unsigned char*)in, 2, out, bigDict, 257) == configError);
     return true;
 }
 

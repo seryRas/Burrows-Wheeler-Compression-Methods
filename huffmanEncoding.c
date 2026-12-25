@@ -229,7 +229,7 @@ errors huffmanDecode(unsigned char* input, unsigned int inputSize,
         uint64_t expectedPayload =
             ((uint64_t)expectedOutputSize + (CHAR_BIT - 1u)) / CHAR_BIT;
         if (lengths[singleSymbol] != 1 ||
-            (uint64_t)(inputSize - HUFFMAN_HEADER) < expectedPayload) {
+            (uint64_t)(inputSize - HUFFMAN_HEADER) != expectedPayload) {
             return corruptedData;
         }
         *output = malloc(expectedOutputSize);
@@ -282,6 +282,15 @@ errors huffmanDecode(unsigned char* input, unsigned int inputSize,
         }
         (*output)[outIdx] = entry.symbol;
         readerMoveBits(entry.length, &reader);
+    }
+
+    if (reader.inputIdx != reader.inputSize ||
+        (unsigned int)reader.bitAmount - (unsigned int)reader.zeroPadBits >=
+            CHAR_BIT) {
+        free(*output);
+        *output = NULL;
+        *outputSize = 0;
+        return corruptedData;
     }
 
     *outputSize = expectedOutputSize;

@@ -255,7 +255,11 @@ static errors runCompression(const char* filePath, unsigned int blockSize,
                              unsigned long long* totalCompBytes,
                              unsigned int threadAmount) {
     char outPath[MAX_PATH_LEN];
-    snprintf(outPath, sizeof(outPath), "%s.bz2", filePath);
+    int pathLen = snprintf(outPath, sizeof(outPath), "%s.bz2", filePath);
+    if (pathLen < 0 || (size_t)pathLen >= sizeof(outPath)) {
+        return cleanupRun(fileErr, NULL, NULL, NULL,
+                          "Output path too long for: %s\n", filePath);
+    }
 
     FILE* inputFile = fopen(filePath, "rb");
     if (!inputFile) {
@@ -377,17 +381,27 @@ static errors runDecompression(const char* filePath,
                                unsigned int threadAmount) {
     char outPath[MAX_PATH_LEN];
     size_t len = strlen(filePath);
+    int pathLen = 0;
     if (len > 4 && strcmp(filePath + len - 4, ".bz2") == 0) {
         size_t baseLen = len - 4;
-        snprintf(outPath, sizeof(outPath), "%.*s", (int)baseLen, filePath);
+        pathLen = snprintf(outPath, sizeof(outPath), "%.*s", (int)baseLen,
+                           filePath);
+        if (pathLen < 0 || (size_t)pathLen >= sizeof(outPath)) {
+            return cleanupRun(fileErr, NULL, NULL, NULL,
+                              "Output path too long for: %s\n", filePath);
+        }
         FILE* check = fopen(outPath, "rb");
         if (check) {
             fclose(check);
-            snprintf(outPath, sizeof(outPath), "%.*s.out", (int)baseLen,
-                     filePath);
+            pathLen = snprintf(outPath, sizeof(outPath), "%.*s.out",
+                               (int)baseLen, filePath);
         }
     } else {
-        snprintf(outPath, sizeof(outPath), "%s.out", filePath);
+        pathLen = snprintf(outPath, sizeof(outPath), "%s.out", filePath);
+    }
+    if (pathLen < 0 || (size_t)pathLen >= sizeof(outPath)) {
+        return cleanupRun(fileErr, NULL, NULL, NULL,
+                          "Output path too long for: %s\n", filePath);
     }
 
     FILE* inputFile = fopen(filePath, "rb");

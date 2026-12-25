@@ -2,6 +2,7 @@
 #define ARITHMETIC_ENCODING_H
 
 #include <limits.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "errors.h"
@@ -41,6 +42,7 @@ typedef struct {
     const unsigned char* buf;  // input
     unsigned int pos;          // current position in input
     unsigned int size;         // input size
+    bool underflow;            // true if decodeBit read past end of input
 } ArithmeticDecoder;
 
 typedef struct {

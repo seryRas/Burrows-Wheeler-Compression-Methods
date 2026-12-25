@@ -44,7 +44,12 @@ static inline int decodeBit(ArithmeticDecoder* dec, uint16_t prob) {
     while (TOP_B_UINT32(dec->high) == TOP_B_UINT32(dec->low)) {
         dec->high = (dec->high << CHAR_BIT) + 0xFF;
         dec->low = dec->low << CHAR_BIT;
-        unsigned char next = (dec->pos < dec->size) ? dec->buf[dec->pos++] : 0;
+        unsigned char next = 0;
+        if (dec->pos < dec->size) {
+            next = dec->buf[dec->pos++];
+        } else {
+            dec->underflow = true;
+        }
         dec->code = (dec->code << CHAR_BIT) | next;
     }
     return bit;
@@ -98,6 +103,7 @@ errors arithmeticDecoderInit(ArithmeticDecoder* dec, const unsigned char* input,
     dec->buf = input;
     dec->pos = 0;
     dec->size = inputSize;
+    dec->underflow = false;
 
     for (size_t i = 0; i < sizeof(uint32_t); i++) {
         dec->code = (dec->code << CHAR_BIT) | dec->buf[dec->pos++];
@@ -303,6 +309,10 @@ errors cmDecode(const unsigned char* input, unsigned int inputSize,
     }
 
     free(cm);
+    if (dec.underflow || dec.pos != dec.size) {
+        free(decoded);
+        return corruptedData;
+    }
     *output = decoded;
     *outputSize = expectedOutputSize;
     return success;

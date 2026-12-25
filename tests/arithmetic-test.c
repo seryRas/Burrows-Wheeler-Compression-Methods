@@ -49,6 +49,13 @@ static bool roundTripBits(const unsigned char* bits, const uint16_t* probs,
         }
     }
 
+    if (dec.underflow || dec.pos != dec.size) {
+        printf("    stream framing error: underflow=%d pos=%u size=%u\n",
+               dec.underflow, dec.pos, dec.size);
+        arithmeticEncoderFree(&enc);
+        return false;
+    }
+
     arithmeticEncoderFree(&enc);
     return true;
 }

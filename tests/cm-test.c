@@ -60,6 +60,28 @@ static bool testCorruptedDecode(void) {
            corruptedData);
     EXPECT(cmDecode(shortBuf, 3, &out, &outN, 10, CM_DEFAULT_RATE) ==
            corruptedData);
+
+    // Truncated by 1 byte & extended with 1 trailing byte -> corruptedData
+    unsigned char d[1000];
+    for (int i = 0; i < 1000; i++) d[i] = (unsigned char)('a' + (i % 5));
+    unsigned char* comp = NULL;
+    unsigned int compN = 0;
+    EXPECT(cmEncode(d, sizeof(d), &comp, &compN, CM_DEFAULT_RATE) == success);
+    EXPECT(compN > 5);
+
+    EXPECT(cmDecode(comp, compN - 1, &out, &outN, sizeof(d), CM_DEFAULT_RATE) ==
+           corruptedData);
+    EXPECT(out == NULL && outN == 0);
+
+    unsigned char* ext = malloc(compN + 1);
+    memcpy(ext, comp, compN);
+    ext[compN] = 0x00;
+    EXPECT(cmDecode(ext, compN + 1, &out, &outN, sizeof(d), CM_DEFAULT_RATE) ==
+           corruptedData);
+    EXPECT(out == NULL && outN == 0);
+
+    free(ext);
+    free(comp);
     return true;
 }
 

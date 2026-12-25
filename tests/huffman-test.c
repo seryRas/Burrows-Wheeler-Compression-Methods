@@ -290,7 +290,7 @@ static bool huffDecCorruptedTablesAndStreams(void) {
     EXPECT(dec == NULL && decN == 0);
     free(enc);
 
-    // 6. Single-symbol header with invalid length != 1 or truncated payload
+    // 6. Single-symbol header with invalid length != 1, truncated, or extra byte
     unsigned char badSingle[HUFFMAN_HEADER + 4] = {0};
     badSingle['Z'] = 2;
     EXPECT(huffmanDecode(badSingle, sizeof(badSingle), &dec, &decN, 10) ==
@@ -298,7 +298,23 @@ static bool huffDecCorruptedTablesAndStreams(void) {
     badSingle['Z'] = 1;
     EXPECT(huffmanDecode(badSingle, HUFFMAN_HEADER, &dec, &decN, 10) ==
            corruptedData);
+    // Single-symbol 10 bytes needs ceil(10/8) = 2 payload bytes; 4 bytes has trailing garbage
+    EXPECT(huffmanDecode(badSingle, sizeof(badSingle), &dec, &decN, 10) ==
+           corruptedData);
     EXPECT(dec == NULL && decN == 0);
+
+    // 7. Trailing extra garbage byte appended to valid multi-symbol encoding
+    unsigned char* enc2 = NULL;
+    unsigned int enc2N = 0;
+    EXPECT(huffmanEncode(NULL, data, &enc2, sizeof(data), &enc2N) == success);
+    unsigned char* withGarbage = malloc(enc2N + 1);
+    memcpy(withGarbage, enc2, enc2N);
+    withGarbage[enc2N] = 0xAA;
+    EXPECT(huffmanDecode(withGarbage, enc2N + 1, &dec, &decN, sizeof(data)) ==
+           corruptedData);
+    EXPECT(dec == NULL && decN == 0);
+    free(withGarbage);
+    free(enc2);
 
     return true;
 }
